@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react'
-import { Wifi, X } from 'lucide-react'
+import React, { useEffect, useId, useState } from 'react'
+import { Loader2, Wifi, X } from 'lucide-react'
 import type { I18nKey, LocaleCode } from '../i18n'
 import { translate } from '../i18n'
+import { formatFriendlyError } from '../utils/error-copy'
+import { useAccessibleDialog } from './useDialog'
 
 interface WirelessPairModalProps {
   locale: LocaleCode
@@ -11,6 +13,8 @@ interface WirelessPairModalProps {
   onPair: (pairAddr: string, code: string, connectAddr?: string) => Promise<void>
   onConnect: (address: string) => Promise<void>
 }
+
+const HOST_PORT_RE = /^[^:\s]+:\d{1,5}$/
 
 export const WirelessPairModal: React.FC<WirelessPairModalProps> = ({
   locale,
@@ -28,6 +32,9 @@ export const WirelessPairModal: React.FC<WirelessPairModalProps> = ({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const idPrefix = useId()
+  const dialogRef = useAccessibleDialog(open, onClose)
+
   useEffect(() => {
     if (open) {
       setError(null)
@@ -35,6 +42,10 @@ export const WirelessPairModal: React.FC<WirelessPairModalProps> = ({
         setTab('pair')
         setPairAddress(initialPairAddress)
       }
+    } else {
+      // Clear stale transient form state when modal closes so next open starts clean
+      setPairCode('')
+      setError(null)
     }
   }, [open, initialPairAddress])
 
@@ -44,6 +55,31 @@ export const WirelessPairModal: React.FC<WirelessPairModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+
+    if (tab === 'pair') {
+      const pAddr = pairAddress.trim()
+      const pCode = pairCode.trim()
+      const cAddr = connectAddress.trim()
+      if (!HOST_PORT_RE.test(pAddr)) {
+        setError(t('wireless.validationAddress'))
+        return
+      }
+      if (!/^\d{6}$/.test(pCode)) {
+        setError(t('wireless.validationCode'))
+        return
+      }
+      if (cAddr && !HOST_PORT_RE.test(cAddr)) {
+        setError(t('wireless.validationAddress'))
+        return
+      }
+    } else {
+      const dAddr = directAddress.trim()
+      if (!dAddr) {
+        setError(t('wireless.validationAddress'))
+        return
+      }
+    }
+
     setSubmitting(true)
     try {
       if (tab === 'pair') {
@@ -53,104 +89,152 @@ export const WirelessPairModal: React.FC<WirelessPairModalProps> = ({
       }
       onClose()
     } catch (err) {
-      setError((err as Error).message)
+      setError(formatFriendlyError((err as Error).message, locale))
     } finally {
       setSubmitting(false)
     }
   }
 
+  const inputClass =
+    'pm-focus-ring w-full rounded-lg border border-pm-border bg-pm-bg/70 px-3 py-2 text-xs text-pm-text placeholder:text-pm-text-muted/70'
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`${idPrefix}-title`}
+        tabIndex={-1}
+        className="w-full max-w-md rounded-2xl border border-pm-border bg-pm-surface p-5 text-pm-text shadow-2xl"
+      >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Wifi className="h-4 w-4 text-blue-500" />
-            <h3 className="text-base font-semibold">{t('wireless.title')}</h3>
+            <Wifi className="h-4 w-4 text-pm-accent" aria-hidden="true" />
+            <h3 id={`${idPrefix}-title`} className="text-sm font-semibold">
+              {t('wireless.title')}
+            </h3>
           </div>
           <button
             type="button"
+            aria-label={t('nav.dismiss')}
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="pm-focus-ring rounded-lg p-1.5 text-pm-text-muted hover:bg-pm-muted hover:text-pm-text"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1 text-xs font-medium dark:bg-slate-800">
+        <div
+          role="tablist"
+          aria-label={t('wireless.title')}
+          className="mt-4 grid grid-cols-2 gap-1 rounded-xl bg-pm-muted p-1 text-xs font-medium"
+        >
           <button
             type="button"
-            onClick={() => setTab('pair')}
-            className={`rounded-md py-1.5 transition ${
+            role="tab"
+            aria-selected={tab === 'pair'}
+            onClick={() => {
+              setTab('pair')
+              setError(null)
+            }}
+            className={`pm-focus-ring rounded-lg py-1.5 transition ${
               tab === 'pair'
-                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
-                : 'text-slate-500'
+                ? 'bg-pm-surface text-pm-text shadow-sm'
+                : 'text-pm-text-secondary hover:text-pm-text'
             }`}
           >
             {t('wireless.tabPair')}
           </button>
           <button
             type="button"
-            onClick={() => setTab('direct')}
-            className={`rounded-md py-1.5 transition ${
+            role="tab"
+            aria-selected={tab === 'direct'}
+            onClick={() => {
+              setTab('direct')
+              setError(null)
+            }}
+            className={`pm-focus-ring rounded-lg py-1.5 transition ${
               tab === 'direct'
-                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
-                : 'text-slate-500'
+                ? 'bg-pm-surface text-pm-text shadow-sm'
+                : 'text-pm-text-secondary hover:text-pm-text'
             }`}
           >
             {t('wireless.tabDirect')}
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+        <form onSubmit={handleSubmit} noValidate className="mt-4 space-y-3">
           {tab === 'pair' ? (
             <>
-              <p className="text-xs text-slate-500 dark:text-slate-400">{t('wireless.pairHint')}</p>
+              <p className="text-xs leading-relaxed text-pm-text-muted">{t('wireless.pairHint')}</p>
               <div>
-                <label className="mb-1 block text-xs font-medium">{t('wireless.pairAddress')}</label>
+                <label htmlFor={`${idPrefix}-pair-addr`} className="mb-1 block text-xs font-medium text-pm-text-secondary">
+                  {t('wireless.pairAddress')}
+                </label>
                 <input
+                  id={`${idPrefix}-pair-addr`}
                   required
                   value={pairAddress}
                   onChange={(e) => setPairAddress(e.target.value)}
                   placeholder="192.168.1.20:37421"
-                  className="w-full rounded-lg border border-slate-200 bg-transparent px-3 py-1.5 text-sm focus:border-blue-500 focus:outline-none dark:border-slate-700"
+                  className={inputClass}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium">{t('wireless.pairCode')}</label>
+                <label htmlFor={`${idPrefix}-pair-code`} className="mb-1 block text-xs font-medium text-pm-text-secondary">
+                  {t('wireless.pairCode')}
+                </label>
                 <input
+                  id={`${idPrefix}-pair-code`}
                   required
+                  inputMode="numeric"
                   value={pairCode}
-                  onChange={(e) => setPairCode(e.target.value)}
+                  onChange={(e) => setPairCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="123456"
-                  maxLength={8}
-                  className="w-full rounded-lg border border-slate-200 bg-transparent px-3 py-1.5 text-sm tracking-widest focus:border-blue-500 focus:outline-none dark:border-slate-700"
+                  maxLength={6}
+                  className={`${inputClass} font-mono tracking-[0.25em]`}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium">{t('wireless.connectAddress')}</label>
+                <label htmlFor={`${idPrefix}-conn-addr`} className="mb-1 block text-xs font-medium text-pm-text-secondary">
+                  {t('wireless.connectAddress')}
+                </label>
                 <input
+                  id={`${idPrefix}-conn-addr`}
                   value={connectAddress}
                   onChange={(e) => setConnectAddress(e.target.value)}
                   placeholder="192.168.1.20:41235"
-                  className="w-full rounded-lg border border-slate-200 bg-transparent px-3 py-1.5 text-sm focus:border-blue-500 focus:outline-none dark:border-slate-700"
+                  className={inputClass}
                 />
               </div>
             </>
           ) : (
             <div>
-              <label className="mb-1 block text-xs font-medium">{t('wireless.directAddress')}</label>
+              <label htmlFor={`${idPrefix}-direct-addr`} className="mb-1 block text-xs font-medium text-pm-text-secondary">
+                {t('wireless.directAddress')}
+              </label>
               <input
+                id={`${idPrefix}-direct-addr`}
                 required
                 value={directAddress}
                 onChange={(e) => setDirectAddress(e.target.value)}
                 placeholder="192.168.1.20:5555"
-                className="w-full rounded-lg border border-slate-200 bg-transparent px-3 py-1.5 text-sm focus:border-blue-500 focus:outline-none dark:border-slate-700"
+                className={inputClass}
               />
             </div>
           )}
 
           {error && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+            <div
+              role="alert"
+              className="select-text rounded-lg border border-rose-300/70 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200"
+            >
               {error}
             </div>
           )}
@@ -159,15 +243,16 @@ export const WirelessPairModal: React.FC<WirelessPairModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+              className="pm-focus-ring rounded-lg border border-pm-border px-3.5 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted active:scale-[0.98]"
             >
               {t('wireless.cancel')}
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg bg-pm-accent px-4 py-1.5 text-xs font-medium text-white hover:bg-pm-accent-hover active:scale-[0.98] disabled:opacity-50"
             >
+              {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
               {tab === 'pair' ? t('wireless.submitPair') : t('wireless.submitConnect')}
             </button>
           </div>

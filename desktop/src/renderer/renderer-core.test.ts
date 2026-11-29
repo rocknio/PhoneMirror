@@ -16,6 +16,7 @@ import { PinchGestureController } from './input/pinch'
 import { computeEffectiveGain } from './media/audio-player'
 import { PCMRingBuffer } from './media/pcm-ring-buffer'
 import { PCM_WORKLET_PROCESSOR_NAME, PCM_WORKLET_SOURCE } from './media/pcm-worklet'
+import { formatFriendlyError } from './utils/error-copy'
 
 describe('PCMRingBuffer jitter control & audio gain routing', () => {
   it('primes at 40ms target, drops excess above 80ms high watermark, and fades cleanly on underrun', () => {
@@ -325,11 +326,23 @@ describe('PinchGestureController & MirrorInputController', () => {
   })
 })
 
-describe('i18n parity & locale resolution', () => {
+describe('i18n parity, locale resolution & friendly error copy', () => {
   it('ensures zh-CN and en-US dictionaries have identical keys', () => {
     expect(getDictionaryKeys('zh-CN')).toEqual(getDictionaryKeys('en-US'))
     expect(resolveLocale('system', 'zh-Hans-CN')).toBe('zh-CN')
     expect(resolveLocale('system', 'en-US')).toBe('en-US')
     expect(resolveLocale('en-US', 'zh-CN')).toBe('en-US')
+  })
+
+  it('maps raw Electron IPC / ADB errors to human-readable guidance', () => {
+    const zhMsg = formatFriendlyError(
+      "Error invoking remote method 'wireless:connect': CoreAPIError: failed to connect to '192.168.0.110:38259': No route to host",
+      'zh-CN'
+    )
+    expect(zhMsg).toContain('本地网络')
+    expect(zhMsg).not.toContain('Error invoking remote method')
+
+    const enMsg = formatFriendlyError('INSTALL_FAILED_UPDATE_INCOMPATIBLE', 'en-US')
+    expect(enMsg).toContain('signature')
   })
 })

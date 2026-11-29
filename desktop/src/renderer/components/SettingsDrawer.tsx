@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react'
-import { X } from 'lucide-react'
+import React, { useEffect, useId, useRef, useState } from 'react'
+import { Check, X } from 'lucide-react'
 import type {
   GeneralConfig,
   LanguagePreference,
@@ -8,6 +8,7 @@ import type {
 } from '../../shared/types'
 import type { I18nKey, LocaleCode } from '../i18n'
 import { translate } from '../i18n'
+import { useAccessibleDialog } from './useDialog'
 
 interface SettingsDrawerProps {
   locale: LocaleCode
@@ -27,8 +28,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [customAdb, setCustomAdb] = useState(general.customAdbPath)
   const [fileDir, setFileDir] = useState(general.filePushTargetDir)
   const [shotDir, setShotDir] = useState(general.screenshotDir)
+  const [justSaved, setJustSaved] = useState(false)
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const idPrefix = useId()
 
-  // Keep local inputs synchronized whenever the drawer opens or external config updates (R1DR-010).
   useEffect(() => {
     if (open) {
       setCustomAdb(general.customAdbPath)
@@ -37,11 +40,24 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     }
   }, [open, general.customAdbPath, general.filePushTargetDir, general.screenshotDir])
 
-  if (!open) return null
-  const t = (key: I18nKey) => translate(locale, key)
+  useEffect(() => {
+    return () => {
+      if (savedTimer.current) clearTimeout(savedTimer.current)
+    }
+  }, [])
 
-  const toggle = (key: keyof GeneralConfig) => {
-    void onUpdate({ [key]: !general[key] } as Partial<GeneralConfig>)
+  const flashSaved = () => {
+    setJustSaved(true)
+    if (savedTimer.current) clearTimeout(savedTimer.current)
+    savedTimer.current = setTimeout(() => {
+      savedTimer.current = null
+      setJustSaved(false)
+    }, 1800)
+  }
+
+  const commitPatch = async (patch: Partial<GeneralConfig>) => {
+    await onUpdate(patch)
+    flashSaved()
   }
 
   const flushDirtyTextInputs = async (): Promise<void> => {
@@ -53,7 +69,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     if (nextFileDir !== general.filePushTargetDir) patch.filePushTargetDir = nextFileDir
     if (nextShotDir !== general.screenshotDir) patch.screenshotDir = nextShotDir
     if (Object.keys(patch).length > 0) {
-      await onUpdate(patch)
+      await commitPatch(patch)
     }
   }
 
@@ -61,80 +77,150 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     void flushDirtyTextInputs().finally(onClose)
   }
 
+  const dialogRef = useAccessibleDialog(open, handleClose)
+  if (!open) return null
+  const t = (key: I18nKey) => translate(locale, key)
+
+  const toggle = (key: keyof GeneralConfig) => {
+    void commitPatch({ [key]: !general[key] } as Partial<GeneralConfig>)
+  }
+
   const selectClass =
-    'w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
+    'pm-focus-ring cursor-pointer w-full rounded-lg border border-pm-border bg-pm-bg px-2.5 py-1.5 text-xs text-pm-text'
+  const inputClass =
+    'pm-focus-ring w-full rounded-lg border border-pm-border bg-pm-bg px-2.5 py-1.5 text-xs text-pm-text placeholder:text-pm-text-muted/70'
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-sm">
-      <div className="flex h-full w-full max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-          <h3 className="text-base font-semibold">{t('settings.title')}</h3>
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleClose()
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`${idPrefix}-title`}
+        tabIndex={-1}
+        className="flex h-full w-full max-w-md flex-col border-l border-pm-border bg-pm-surface text-pm-text shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-pm-border px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <h3 id={`${idPrefix}-title`} className="text-sm font-semibold">
+              {t('settings.title')}
+            </h3>
+            {justSaved && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-300"
+              >
+                <Check className="h-3 w-3" aria-hidden="true" />
+                {t('settings.saved')}
+              </span>
+            )}
+          </div>
           <button
             type="button"
-            aria-label={t('nav.close')}
-            title={t('nav.close')}
+            aria-label={t('nav.dismiss')}
+            title={t('nav.dismiss')}
             onClick={handleClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="pm-focus-ring rounded-lg p-1.5 text-pm-text-muted hover:bg-pm-muted hover:text-pm-text"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto p-5 text-sm">
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-500">{t('settings.language')}</label>
-              <select
-                value={general.language}
-                onChange={(e) => void onUpdate({ language: e.target.value as LanguagePreference })}
-                className={selectClass}
-              >
-                <option value="system">{t('settings.language.system')}</option>
-                <option value="zh-CN">简体中文</option>
-                <option value="en-US">English</option>
-              </select>
+        <div className="flex-1 space-y-6 overflow-y-auto p-5 text-sm">
+          {/* Section 1: Appearance & Language */}
+          <section className="space-y-3">
+            <h4 className="text-xs font-semibold text-pm-text-muted">{t('settings.section.appearance')}</h4>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor={`${idPrefix}-lang`} className="mb-1.5 block text-xs font-medium text-pm-text-secondary">
+                  {t('settings.language')}
+                </label>
+                <select
+                  id={`${idPrefix}-lang`}
+                  value={general.language}
+                  onChange={(e) => void commitPatch({ language: e.target.value as LanguagePreference })}
+                  className={selectClass}
+                >
+                  <option value="system">{t('settings.language.system')}</option>
+                  <option value="zh-CN">简体中文</option>
+                  <option value="en-US">English</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor={`${idPrefix}-theme`} className="mb-1.5 block text-xs font-medium text-pm-text-secondary">
+                  {t('settings.theme')}
+                </label>
+                <select
+                  id={`${idPrefix}-theme`}
+                  value={general.theme}
+                  onChange={(e) => void commitPatch({ theme: e.target.value as ThemePreference })}
+                  className={selectClass}
+                >
+                  <option value="system">{t('settings.theme.system')}</option>
+                  <option value="light">{t('settings.theme.light')}</option>
+                  <option value="dark">{t('settings.theme.dark')}</option>
+                </select>
+              </div>
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-500">{t('settings.theme')}</label>
-              <select
-                value={general.theme}
-                onChange={(e) => void onUpdate({ theme: e.target.value as ThemePreference })}
-                className={selectClass}
-              >
-                <option value="system">{t('settings.theme.system')}</option>
-                <option value="light">{t('settings.theme.light')}</option>
-                <option value="dark">{t('settings.theme.dark')}</option>
-              </select>
-            </div>
-          </div>
+          </section>
 
-          <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
-            {(
-              [
-                ['closeToTray', 'settings.closeToTray'],
-                ['autoOpenOnSingleDevice', 'settings.autoOpenSingle'],
-                ['muteUnfocusedAudio', 'settings.muteUnfocused'],
-                ['preferHevcOnWifi', 'settings.preferHevcWifi']
-              ] as const
-            ).map(([field, labelKey]) => (
-              <label key={field} className="flex cursor-pointer items-center justify-between gap-3">
-                <span className="text-xs text-slate-700 dark:text-slate-200">{t(labelKey)}</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(general[field])}
-                  onChange={() => toggle(field)}
-                  className="h-4 w-4 rounded accent-blue-600"
-                />
+          {/* Section 2: Window & Audio behavior */}
+          <section className="space-y-3 border-t border-pm-border pt-5">
+            <h4 className="text-xs font-semibold text-pm-text-muted">{t('settings.section.behavior')}</h4>
+            <div className="space-y-2.5">
+              {(
+                [
+                  ['closeToTray', 'settings.closeToTray'],
+                  ['autoOpenOnSingleDevice', 'settings.autoOpenSingle'],
+                  ['muteUnfocusedAudio', 'settings.muteUnfocused'],
+                  ['preferHevcOnWifi', 'settings.preferHevcWifi']
+                ] as const
+              ).map(([field, labelKey]) => {
+                const checked = Boolean(general[field])
+                return (
+                  <div key={field} className="flex items-center justify-between gap-3 py-0.5">
+                    <span id={`${idPrefix}-${field}`} className="text-xs text-pm-text-secondary">
+                      {t(labelKey)}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={checked}
+                      aria-labelledby={`${idPrefix}-${field}`}
+                      onClick={() => toggle(field)}
+                      className={`pm-focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        checked ? 'bg-pm-accent' : 'bg-pm-border-strong'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                          checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+
+          {/* Section 3: Screenshots & Files */}
+          <section className="space-y-3 border-t border-pm-border pt-5">
+            <h4 className="text-xs font-semibold text-pm-text-muted">{t('settings.section.media')}</h4>
+            <div>
+              <label htmlFor={`${idPrefix}-shot-mode`} className="mb-1.5 block text-xs font-medium text-pm-text-secondary">
+                {t('settings.screenshotMode')}
               </label>
-            ))}
-          </div>
-
-          <div className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-500">{t('settings.screenshotMode')}</label>
               <select
+                id={`${idPrefix}-shot-mode`}
                 value={general.screenshotMode}
-                onChange={(e) => void onUpdate({ screenshotMode: e.target.value as ScreenshotMode })}
+                onChange={(e) => void commitPatch({ screenshotMode: e.target.value as ScreenshotMode })}
                 className={selectClass}
               >
                 <option value="both">{t('settings.screenshotMode.both')}</option>
@@ -144,9 +230,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-500">{t('settings.screenshotDir')}</label>
+              <label htmlFor={`${idPrefix}-shot-dir`} className="mb-1.5 block text-xs font-medium text-pm-text-secondary">
+                {t('settings.screenshotDir')}
+              </label>
               <div className="flex gap-2">
                 <input
+                  id={`${idPrefix}-shot-dir`}
                   value={shotDir}
                   onChange={(e) => setShotDir(e.target.value)}
                   onBlur={() => void flushDirtyTextInputs()}
@@ -154,7 +243,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     if (e.key === 'Enter') void flushDirtyTextInputs()
                   }}
                   placeholder={t('settings.screenshotDirPlaceholder')}
-                  className="flex-1 rounded-lg border border-slate-200 bg-transparent px-2.5 py-1.5 text-xs dark:border-slate-700"
+                  className={`${inputClass} flex-1`}
                 />
                 <button
                   type="button"
@@ -162,10 +251,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     const picked = await window.phoneMirror.pickDirectory(t('settings.screenshotDir'))
                     if (picked) {
                       setShotDir(picked)
-                      await onUpdate({ screenshotDir: picked })
+                      await commitPatch({ screenshotDir: picked })
                     }
                   }}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                  className="pm-focus-ring shrink-0 rounded-lg border border-pm-border px-2.5 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted active:scale-[0.98]"
                 >
                   {t('settings.browse')}
                 </button>
@@ -173,22 +262,32 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-500">{t('settings.filePushDir')}</label>
+              <label htmlFor={`${idPrefix}-file-dir`} className="mb-1.5 block text-xs font-medium text-pm-text-secondary">
+                {t('settings.filePushDir')}
+              </label>
               <input
+                id={`${idPrefix}-file-dir`}
                 value={fileDir}
                 onChange={(e) => setFileDir(e.target.value)}
                 onBlur={() => void flushDirtyTextInputs()}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void flushDirtyTextInputs()
                 }}
-                className="w-full rounded-lg border border-slate-200 bg-transparent px-2.5 py-1.5 text-xs dark:border-slate-700"
+                className={`${inputClass} font-mono`}
               />
             </div>
+          </section>
 
+          {/* Section 4: Advanced ADB */}
+          <section className="space-y-3 border-t border-pm-border pt-5">
+            <h4 className="text-xs font-semibold text-pm-text-muted">{t('settings.section.advanced')}</h4>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-500">{t('settings.customAdbPath')}</label>
+              <label htmlFor={`${idPrefix}-adb-path`} className="mb-1.5 block text-xs font-medium text-pm-text-secondary">
+                {t('settings.customAdbPath')}
+              </label>
               <div className="flex gap-2">
                 <input
+                  id={`${idPrefix}-adb-path`}
                   value={customAdb}
                   onChange={(e) => setCustomAdb(e.target.value)}
                   onBlur={() => void flushDirtyTextInputs()}
@@ -196,7 +295,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     if (e.key === 'Enter') void flushDirtyTextInputs()
                   }}
                   placeholder="/path/to/adb"
-                  className="flex-1 rounded-lg border border-slate-200 bg-transparent px-2.5 py-1.5 text-xs dark:border-slate-700"
+                  className={`${inputClass} flex-1 font-mono`}
                 />
                 <button
                   type="button"
@@ -204,16 +303,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     const picked = await window.phoneMirror.pickFile(t('settings.customAdbPath'))
                     if (picked) {
                       setCustomAdb(picked)
-                      await onUpdate({ customAdbPath: picked })
+                      await commitPatch({ customAdbPath: picked })
                     }
                   }}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                  className="pm-focus-ring shrink-0 rounded-lg border border-pm-border px-2.5 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted active:scale-[0.98]"
                 >
                   {t('settings.browse')}
                 </button>
               </div>
             </div>
-          </div>
+          </section>
         </div>
       </div>
     </div>

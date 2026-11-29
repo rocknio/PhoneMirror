@@ -160,6 +160,8 @@ func (s *AppServer) registerRoutes() {
 	s.mux.Handle("POST /api/v1/sessions/{id}/reconnect", s.requireAuth(http.HandlerFunc(s.handleReconnectSession)))
 	s.mux.Handle("DELETE /api/v1/sessions/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteSession)))
 	s.mux.Handle("POST /api/v1/devices/{serial}/push", s.requireAuth(http.HandlerFunc(s.handlePushFiles)))
+	s.mux.Handle("POST /api/v1/devices/{serial}/pull", s.requireAuth(http.HandlerFunc(s.handlePullFiles)))
+	s.mux.Handle("GET /api/v1/devices/{serial}/files", s.requireAuth(http.HandlerFunc(s.handleListFiles)))
 	s.mux.Handle("POST /api/v1/devices/{serial}/install-apk", s.requireAuth(http.HandlerFunc(s.handleInstallAPK)))
 	s.mux.Handle("DELETE /api/v1/transfers/{taskId}", s.requireAuth(http.HandlerFunc(s.handleCancelTransfer)))
 	s.mux.Handle("GET /api/v1/devices/{serial}/screenshot", s.requireAuth(http.HandlerFunc(s.handleScreenshot)))
@@ -576,6 +578,49 @@ func (s *AppServer) handlePushFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task, err := s.transferMgr.StartFilePush(context.Background(), serial, req.Paths, req.TargetDir)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"taskId": task.TaskID, "task": task})
+}
+
+func (s *AppServer) handleListFiles(w http.ResponseWriter, r *http.Request) {
+	serial, err := url.PathUnescape(r.PathValue("serial"))
+	if err != nil || strings.TrimSpace(serial) == "" {
+		writeError(w, http.StatusBadRequest, errs.CodeInvalidRequest, "invalid device serial", nil)
+		return
+	}
+	dir := strings.TrimSpace(r.URL.Query().Get("path"))
+	if dir == "" {
+		dir = "/sdcard/Download"
+	}
+	entries, err := s.adbClient.ListDir(r.Context(), serial, dir)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	if entries == nil {
+		entries = []adb.RemoteFileEntry{}
+	}
+	writeOK(w, DeviceFilesData{
+		Path:    dir,
+		Entries: entries,
+	})
+}
+
+func (s *AppServer) handlePullFiles(w http.ResponseWriter, r *http.Request) {
+	serial, err := url.PathUnescape(r.PathValue("serial"))
+	if err != nil || strings.TrimSpace(serial) == "" {
+		writeError(w, http.StatusBadRequest, errs.CodeInvalidRequest, "invalid device serial", nil)
+		return
+	}
+	var req PullFilesRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAppError(w, err)
+		return
+	}
+	task, err := s.transferMgr.StartFilePull(context.Background(), serial, req.RemotePaths, req.LocalTargetDir)
 	if err != nil {
 		writeAppError(w, err)
 		return

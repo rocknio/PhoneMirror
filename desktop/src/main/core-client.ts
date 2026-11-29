@@ -6,6 +6,7 @@ import type {
   DaemonStatus,
   Device,
   MdnsDevice,
+  RemoteFileEntry,
   SessionConfigRequest,
   SessionPatch,
   SessionSummary,
@@ -227,6 +228,28 @@ export class CoreClient {
 
   async pushFiles(serial: string, paths: string[], targetDir: string): Promise<{ taskId: string; task: TransferTask }> {
     return this.requestJSON('POST', `/api/v1/devices/${encodeURIComponent(serial)}/push`, { paths, targetDir })
+  }
+
+  async listDeviceFiles(serial: string, remotePath: string): Promise<{ path: string; entries: RemoteFileEntry[] }> {
+    const res = await this.requestJSON<{ path: string; entries: RemoteFileEntry[] | null }>(
+      'GET',
+      `/api/v1/devices/${encodeURIComponent(serial)}/files?path=${encodeURIComponent(remotePath)}`
+    )
+    return {
+      path: res.path,
+      entries: res.entries ?? []
+    }
+  }
+
+  async pullFiles(
+    serial: string,
+    remotePaths: string[],
+    localTargetDir: string
+  ): Promise<{ taskId: string; task: TransferTask }> {
+    return this.requestJSON('POST', `/api/v1/devices/${encodeURIComponent(serial)}/pull`, {
+      remotePaths,
+      localTargetDir
+    })
   }
 
   async installAPK(serial: string, apkPath: string): Promise<{ taskId: string; task: TransferTask }> {

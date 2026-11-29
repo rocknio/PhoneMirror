@@ -3,25 +3,43 @@
 @tailwind utilities;
 
 :root {
-  --pm-bg: #f8fafc;
-  --pm-surface: #ffffff;
-  --pm-surface-muted: #f1f5f9;
-  --pm-border: #e2e8f0;
-  --pm-text: #0f172a;
-  --pm-text-muted: #475569;
-  --pm-accent: #2563eb;
-  --pm-accent-hover: #1d4ed8;
+  color-scheme: light;
+  --pm-bg-rgb: 244 246 249;
+  --pm-surface-rgb: 255 255 255;
+  --pm-surface-elevated-rgb: 255 255 255;
+  --pm-surface-muted-rgb: 233 238 245;
+  --pm-border-rgb: 220 227 237;
+  --pm-border-strong-rgb: 197 208 223;
+  --pm-text-rgb: 15 23 42;
+  --pm-text-secondary-rgb: 51 65 85;
+  --pm-text-muted-rgb: 82 96 113;
+  --pm-accent-rgb: 37 99 235;
+  --pm-accent-hover-rgb: 29 78 216;
+  --pm-bg: rgb(var(--pm-bg-rgb));
+  --pm-surface: rgb(var(--pm-surface-rgb));
+  --pm-text: rgb(var(--pm-text-rgb));
+  --pm-scrollbar-thumb: rgba(100, 116, 139, 0.35);
+  --pm-scrollbar-thumb-hover: rgba(100, 116, 139, 0.55);
 }
 
 .dark {
-  --pm-bg: #0b1120;
-  --pm-surface: #111827;
-  --pm-surface-muted: #1e293b;
-  --pm-border: #1f2937;
-  --pm-text: #f8fafc;
-  --pm-text-muted: #94a3b8;
-  --pm-accent: #3b82f6;
-  --pm-accent-hover: #60a5fa;
+  color-scheme: dark;
+  --pm-bg-rgb: 11 15 23;
+  --pm-surface-rgb: 18 24 36;
+  --pm-surface-elevated-rgb: 24 32 48;
+  --pm-surface-muted-rgb: 28 37 54;
+  --pm-border-rgb: 34 44 63;
+  --pm-border-strong-rgb: 50 64 88;
+  --pm-text-rgb: 241 245 249;
+  --pm-text-secondary-rgb: 203 213 225;
+  --pm-text-muted-rgb: 148 163 184;
+  --pm-accent-rgb: 59 130 246;
+  --pm-accent-hover-rgb: 37 99 235;
+  --pm-bg: rgb(var(--pm-bg-rgb));
+  --pm-surface: rgb(var(--pm-surface-rgb));
+  --pm-text: rgb(var(--pm-text-rgb));
+  --pm-scrollbar-thumb: rgba(148, 163, 184, 0.25);
+  --pm-scrollbar-thumb-hover: rgba(148, 163, 184, 0.45);
 }
 
 html,
@@ -32,11 +50,45 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   background-color: var(--pm-bg);
   color: var(--pm-text);
   user-select: none;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Native-feeling subtle scrollbars matching both light and dark themes */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--pm-scrollbar-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--pm-scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--pm-scrollbar-thumb-hover);
+}
+
+::selection {
+  background-color: rgba(59, 130, 246, 0.28);
+}
+
+@layer utilities {
+  .pm-focus-ring {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pm-accent/80 focus-visible:ring-offset-1 focus-visible:ring-offset-pm-surface;
+  }
 }
 
 .pm-drag-region {
@@ -45,4 +97,15 @@ body,
 
 .pm-no-drag {
   -webkit-app-region: no-drag;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

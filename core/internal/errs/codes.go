@@ -24,6 +24,8 @@ const (
 	CodeSessionStartTimeout   = "ERR_SESSION_START_TIMEOUT"
 	CodeApkInstallFailed      = "ERR_APK_INSTALL_FAILED"
 	CodeFilePushFailed        = "ERR_FILE_PUSH_FAILED"
+	CodeFilePullFailed        = "ERR_FILE_PULL_FAILED"
+	CodeFileListFailed        = "ERR_FILE_LIST_FAILED"
 	CodeScreenshotFailed      = "ERR_SCREENSHOT_FAILED"
 )
 

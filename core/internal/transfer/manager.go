@@ -23,6 +23,7 @@ type TaskKind string
 
 const (
 	KindFilePush   TaskKind = "file_push"
+	KindFilePull   TaskKind = "file_pull"
 	KindAPKInstall TaskKind = "apk_install"
 )
 
@@ -48,9 +49,10 @@ type Task struct {
 	BytesSent        int64     `json:"bytesSent,omitempty"`
 	TotalBytes       int64     `json:"totalBytes,omitempty"`
 	TargetDir        string    `json:"targetDir,omitempty"`
-	FileName         string    `json:"fileName,omitempty"`
-	UploadedPaths    []string  `json:"uploadedPaths,omitempty"`
-	ErrorCode        string    `json:"errorCode,omitempty"`
+	FileName        string    `json:"fileName,omitempty"`
+	UploadedPaths   []string  `json:"uploadedPaths,omitempty"`
+	SavedPaths      []string  `json:"savedPaths,omitempty"`
+	ErrorCode       string    `json:"errorCode,omitempty"`
 	ErrorMessage     string    `json:"errorMessage,omitempty"`
 	UpdatedAtUnixMs  int64     `json:"updatedAtUnixMs"`
 }
@@ -146,6 +148,72 @@ func (m *Manager) StartFilePush(parentCtx context.Context, serial string, localP
 			t.Stage = "completed"
 			t.Progress = 100
 			t.UploadedPaths = uploaded
+		})
+	}()
+
+	return snap, nil
+}
+
+// StartFilePull queues an async pull of remote files/directories from the Android phone into localTargetDir.
+func (m *Manager) StartFilePull(parentCtx context.Context, serial string, remotePaths []string, localTargetDir string) (Task, error) {
+	if strings.TrimSpace(serial) == "" || len(remotePaths) == 0 || strings.TrimSpace(localTargetDir) == "" {
+		return Task{}, errs.New(errs.CodeInvalidRequest, http.StatusBadRequest, "serial, remotePaths, and localTargetDir are required")
+	}
+
+	taskID := newTaskID()
+	label := filepath.Base(remotePaths[0])
+	if len(remotePaths) > 1 {
+		label = label + " +"
+	}
+	task := &Task{
+		TaskID:          taskID,
+		Kind:            KindFilePull,
+		Serial:          serial,
+		State:           StateRunning,
+		Stage:           "downloading",
+		Progress:        0,
+		TargetDir:       localTargetDir,
+		FileName:        label,
+		UpdatedAtUnixMs: time.Now().UnixMilli(),
+	}
+
+	ctx, cancel := context.WithCancel(parentCtx)
+	m.mu.Lock()
+	m.tasks[taskID] = task
+	m.cancels[taskID] = cancel
+	snap := *task
+	m.mu.Unlock()
+	m.emit(snap)
+
+	go func() {
+		defer cancel()
+		defer m.clearCancel(taskID)
+
+		saved, err := m.adbClient.PullPaths(ctx, serial, remotePaths, localTargetDir, func(recv, total int64) {
+			pct := 0
+			if total > 0 {
+				pct = int((recv * 100) / total)
+				if pct > 99 {
+					pct = 99
+				}
+			}
+			m.update(taskID, func(t *Task) {
+				t.BytesSent = recv
+				t.TotalBytes = total
+				t.Progress = pct
+				t.Stage = "downloading"
+			})
+		})
+		if err != nil {
+			m.failOrCancel(taskID, err)
+			return
+		}
+
+		m.update(taskID, func(t *Task) {
+			t.State = StateCompleted
+			t.Stage = "completed"
+			t.Progress = 100
+			t.SavedPaths = saved
 		})
 	}()
 

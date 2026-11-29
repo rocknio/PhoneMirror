@@ -8,6 +8,7 @@ import type {
   GeneralConfig,
   MdnsDevice,
   MirrorBootstrap,
+  RemoteFileEntry,
   ScreenshotResult,
   SessionPatch,
   SessionSummary,
@@ -36,12 +37,19 @@ export interface PhoneMirrorAPI {
   setAlwaysOnTop(sessionId: string, alwaysOnTop: boolean): Promise<void>
   fallbackH264(sessionId: string, device: Device): Promise<{ sessionId: string; wsUrl: string }>
   preflightPaste(sessionId: string): Promise<{ ok: boolean }>
-  pushFiles(serial: string, paths: string[]): Promise<{ taskId: string; task: TransferTask }>
+  pushFiles(serial: string, paths: string[], targetDir?: string): Promise<{ taskId: string; task: TransferTask }>
+  listDeviceFiles(serial: string, remotePath: string): Promise<{ path: string; entries: RemoteFileEntry[] }>
+  pullFiles(
+    serial: string,
+    remotePaths: string[],
+    localTargetDir?: string
+  ): Promise<{ canceled: true } | { canceled: false; localDir: string; taskId: string; task: TransferTask }>
   installAPK(serial: string, apkPath: string): Promise<{ taskId: string; task: TransferTask }>
   cancelTransfer(taskId: string): Promise<void>
   captureScreenshot(serial: string, deviceLabel: string): Promise<ScreenshotResult>
   showInFolder(filePath: string): Promise<void>
   pickFile(title: string): Promise<string | null>
+  pickFilesMulti(title: string): Promise<string[]>
   pickDirectory(title: string): Promise<string | null>
   getPathForFile(file: File): string
 
@@ -90,12 +98,16 @@ const api: PhoneMirrorAPI = {
     ipcRenderer.invoke('mirror:set-always-on-top', sessionId, alwaysOnTop),
   fallbackH264: (sessionId, device) => ipcRenderer.invoke('mirror:fallback-h264', sessionId, device),
   preflightPaste: (sessionId) => ipcRenderer.invoke('clipboard:preflight-paste', sessionId),
-  pushFiles: (serial, paths) => ipcRenderer.invoke('transfer:push-files', serial, paths),
+  pushFiles: (serial, paths, targetDir) => ipcRenderer.invoke('transfer:push-files', serial, paths, targetDir),
+  listDeviceFiles: (serial, remotePath) => ipcRenderer.invoke('files:list', serial, remotePath),
+  pullFiles: (serial, remotePaths, localTargetDir) =>
+    ipcRenderer.invoke('transfer:pull-files', serial, remotePaths, localTargetDir),
   installAPK: (serial, apkPath) => ipcRenderer.invoke('transfer:install-apk', serial, apkPath),
   cancelTransfer: (taskId) => ipcRenderer.invoke('transfer:cancel', taskId),
   captureScreenshot: (serial, deviceLabel) => ipcRenderer.invoke('device:screenshot', serial, deviceLabel),
   showInFolder: (filePath) => ipcRenderer.invoke('shell:show-in-folder', filePath),
   pickFile: (title) => ipcRenderer.invoke('dialog:pick-file', title),
+  pickFilesMulti: (title) => ipcRenderer.invoke('dialog:pick-files-multi', title),
   pickDirectory: (title) => ipcRenderer.invoke('dialog:pick-directory', title),
   getPathForFile: (file) => webUtils.getPathForFile(file),
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Loader2, Pin, RefreshCw, Usb, Wifi, X } from 'lucide-react'
+import { AlertCircle, ArrowUpToLine, Loader2, RefreshCw, Usb, Wifi, X } from 'lucide-react'
 import { formatMirrorTitle, getDeviceBrand, getDeviceModelText } from '../../shared/device-display'
 import {
   ACTION_CMD_APP_SWITCH,
@@ -26,6 +26,7 @@ import type {
   SessionState,
   TransferTask
 } from '../../shared/types'
+import { FileBrowserDrawer } from '../components/FileBrowserDrawer'
 import { FloatingToolbar } from '../components/FloatingToolbar'
 import { RomPermissionGuide } from '../components/RomPermissionGuide'
 import { TransferToast } from '../components/TransferToast'
@@ -63,6 +64,7 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
   const [tasks, setTasks] = useState<TransferTask[]>([])
   const [screenshotNotice, setScreenshotNotice] = useState<ScreenshotResult | null>(null)
   const [romGuideVendor, setRomGuideVendor] = useState<string | null>(null)
+  const [fileBrowserOpen, setFileBrowserOpen] = useState(false)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const imeProxyRef = useRef<HTMLTextAreaElement | null>(null)
@@ -85,6 +87,14 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
   const screenshotTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const taskCleanupTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const hevcFallbackTriggered = useRef(false)
+  const overlayOpenRef = useRef(false)
+
+  useEffect(() => {
+    overlayOpenRef.current = fileBrowserOpen || Boolean(romGuideVendor)
+    if (overlayOpenRef.current) {
+      inputRef.current?.releaseAll()
+    }
+  }, [fileBrowserOpen, romGuideVendor])
 
   const t = (key: I18nKey) => translate(locale, key)
 
@@ -216,17 +226,25 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
     const onWindowFocus = () => {
       audioStateRef.current.windowFocused = true
       audioRef.current?.updateAudioState({ windowFocused: true })
-      focusIMEProxy()
+      if (!overlayOpenRef.current) {
+        focusIMEProxy()
+      }
     }
-    // Global keyboard fallback: if user starts typing while focus slipped off the hidden IME textarea
-    // (e.g. after clicking a toolbar button or on mousedown blur), immediately recapture IME focus and forward key.
+    // Global keyboard fallback: ONLY recapture IME focus when no dialog/drawer/toolbar control owns focus (P0 fix).
+    const isInteractiveOverlayTarget = (target: EventTarget | null): boolean => {
+      if (overlayOpenRef.current) return true
+      if (!(target instanceof HTMLElement)) return false
+      return Boolean(target.closest('[role="dialog"], [role="toolbar"], button, input, select, a'))
+    }
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (document.activeElement === imeProxyRef.current) return
+      if (isInteractiveOverlayTarget(e.target) || isInteractiveOverlayTarget(document.activeElement)) return
       focusIMEProxy()
       void inputRef.current?.handleKeyDown(e)
     }
     const onWindowKeyUp = (e: KeyboardEvent) => {
       if (document.activeElement === imeProxyRef.current) return
+      if (isInteractiveOverlayTarget(e.target) || isInteractiveOverlayTarget(document.activeElement)) return
       inputRef.current?.handleKeyUp(e)
     }
     window.addEventListener('blur', onWindowBlur)
@@ -238,7 +256,9 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
       audioStateRef.current.windowFocused = focused
       audioRef.current?.updateAudioState({ windowFocused: focused })
       if (focused) {
-        focusIMEProxy()
+        if (!overlayOpenRef.current) {
+          focusIMEProxy()
+        }
       } else {
         inputRef.current?.releaseAll()
       }
@@ -698,18 +718,24 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
       onDrop={(e) => void handleDrop(e)}
     >
       {/* Ultra-slim 28px frameless title bar */}
-      <div className="pm-drag-region flex h-[28px] shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-950 px-2.5 text-[11px] text-slate-300">
+      <div className="pm-drag-region flex h-[28px] shrink-0 items-center justify-between border-b border-white/10 bg-[#0d111a] px-2.5 text-[11px] text-slate-300">
         <div className="flex min-w-0 items-center gap-1.5">
           {isWifi ? (
-            <Wifi className="h-3 w-3 shrink-0 text-violet-400" />
+            <Wifi className="h-3 w-3 shrink-0 text-violet-400" aria-hidden="true" />
           ) : (
-            <Usb className="h-3 w-3 shrink-0 text-sky-400" />
+            <Usb className="h-3 w-3 shrink-0 text-sky-400" aria-hidden="true" />
           )}
           <span className="truncate font-medium text-slate-100" title={deviceFullInfo || deviceTitle}>
             {deviceTitle}
           </span>
           {sessionState === 'STREAMING' && (
-            <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] leading-none text-emerald-400">
+            <span
+              className={`shrink-0 rounded px-1.5 py-0.5 tabular-nums text-[10px] leading-none ${
+                fps >= 24
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'bg-white/10 text-slate-300'
+              }`}
+            >
               {fps} FPS
             </span>
           )}
@@ -720,19 +746,22 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
             type="button"
             title={t('mirror.toolbar.alwaysOnTop')}
             aria-label={t('mirror.toolbar.alwaysOnTop')}
+            aria-pressed={alwaysOnTop}
             onClick={() => void toggleAlwaysOnTop()}
-            className={`rounded p-1 hover:bg-slate-800 ${alwaysOnTop ? 'text-blue-400' : 'text-slate-400'}`}
+            className={`pm-focus-ring rounded p-1 transition-colors hover:bg-white/10 ${
+              alwaysOnTop ? 'bg-blue-500/20 text-blue-300' : 'text-slate-400 hover:text-white'
+            }`}
           >
-            <Pin className="h-3 w-3" />
+            <ArrowUpToLine className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
             title={t('nav.close')}
             aria-label={t('nav.close')}
             onClick={() => void window.phoneMirror.closeMirror(activeSessionIdRef.current)}
-            className="rounded p-1 text-slate-400 hover:bg-rose-600 hover:text-white"
+            className="pm-focus-ring rounded p-1 text-slate-400 transition-colors hover:bg-rose-600 hover:text-white"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -824,31 +853,35 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
             sessionState === 'DISCONNECTED_WAIT_MANUAL' ||
             sessionState === 'ERROR' ||
             sessionState === 'CLOSED') && (
-            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/75 p-4 text-center backdrop-blur-sm">
+            <div
+              role={sessionState === 'ERROR' ? 'alert' : 'status'}
+              aria-live="polite"
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/75 p-4 text-center backdrop-blur-sm"
+            >
               {sessionState === 'DISCONNECTED_WAIT_MANUAL' || sessionState === 'ERROR' || sessionState === 'CLOSED' ? (
                 <>
-                  {sessionState === 'ERROR' && <AlertCircle className="mb-2 h-6 w-6 text-rose-400" />}
-                  <p className="text-sm font-medium text-slate-200">
+                  {sessionState === 'ERROR' && <AlertCircle className="mb-2 h-6 w-6 text-rose-400" aria-hidden="true" />}
+                  <p className="text-sm font-medium text-slate-100">
                     {sessionState === 'ERROR'
                       ? t('mirror.sessionError')
                       : t('mirror.disconnectedManual')}
                   </p>
                   {sessionError && (
-                    <p className="mt-1 max-w-xs break-words text-[11px] text-slate-400">{sessionError}</p>
+                    <p className="select-text mt-1 max-w-xs break-words text-xs text-slate-300">{sessionError}</p>
                   )}
                   <button
                     type="button"
                     disabled={reconnectingManual}
                     onClick={() => void handleManualReconnect()}
-                    className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                    className="pm-focus-ring mt-3 inline-flex items-center gap-1.5 rounded-lg bg-pm-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-pm-accent-hover active:scale-[0.98] disabled:opacity-50"
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 ${reconnectingManual ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`h-3.5 w-3.5 ${reconnectingManual ? 'animate-spin' : ''}`} aria-hidden="true" />
                     {t('mirror.reconnectNow')}
                   </button>
                 </>
               ) : (
                 <>
-                  <Loader2 className="h-6 w-6 animate-spin text-blue-400" />
+                  <Loader2 className="h-6 w-6 animate-spin text-blue-400" aria-hidden="true" />
                   <p className="mt-2.5 text-xs text-slate-200">
                     {sessionState === 'RECONNECTING'
                       ? `${t('mirror.reconnecting')} (#${reconnectAttempt})...`
@@ -877,7 +910,6 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
           muted={muted}
           volume={volume}
           screenOff={screenOff}
-          alwaysOnTop={alwaysOnTop}
           clipboardSync={clipboardSync}
           inputMode={inputMode}
           onBack={() => sendBinary(encodeActionCmd(ACTION_CMD_BACK))}
@@ -889,10 +921,10 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
           onVolumeChange={handleVolumeChange}
           onToggleScreenOff={() => void toggleScreenOff()}
           onScreenshot={() => void handleScreenshot()}
-          onToggleAlwaysOnTop={() => void toggleAlwaysOnTop()}
           onRotate={() => sendBinary(encodeActionCmd(ACTION_CMD_ROTATE))}
           onToggleClipboardSync={() => void toggleClipboardSync()}
           onToggleInputMode={() => void toggleInputMode()}
+          onOpenFiles={() => setFileBrowserOpen(true)}
           onTogglePin={() => void toggleToolbarPin()}
           onPopoverInteract={(active) => {
             popoverActiveRef.current = active
@@ -904,10 +936,12 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
         />
       </div>
 
+      {/* Top-anchored Toasts inside MirrorWindow keep Android's bottom dock and gesture bar unobstructed */}
       <TransferToast
         locale={locale}
         tasks={tasks}
         screenshotNotice={screenshotNotice}
+        position="top"
         onCancelTask={(id) => void window.phoneMirror.cancelTransfer(id)}
         onDismissTask={dismissTask}
         onOpenFolder={(p) => void window.phoneMirror.showInFolder(p)}
@@ -919,6 +953,17 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
           mode="rom"
           vendor={romGuideVendor}
           onClose={() => setRomGuideVendor(null)}
+        />
+      )}
+
+      {bootstrap && (
+        <FileBrowserDrawer
+          locale={locale}
+          open={fileBrowserOpen}
+          serial={bootstrap.serial}
+          deviceTitle={deviceTitle}
+          onClose={() => setFileBrowserOpen(false)}
+          onTaskStarted={upsertTask}
         />
       )}
     </div>

@@ -465,3 +465,100 @@ func TestDeduplicateDevicesMergesSamePhysicalPhone(t *testing.T) {
 		t.Fatalf("expected USB primary with [usb, wifi] connectionTypes, got %+v", mergedAll)
 	}
 }
+
+func TestSyncListDirAndPullPaths(t *testing.T) {
+	srv := startMockADBServer(t)
+
+	writeDent := func(w io.Writer, mode, size, mtime uint32, name string) {
+		var hdr [20]byte
+		copy(hdr[0:4], "DENT")
+		binary.LittleEndian.PutUint32(hdr[4:8], mode)
+		binary.LittleEndian.PutUint32(hdr[8:12], size)
+		binary.LittleEndian.PutUint32(hdr[12:16], mtime)
+		binary.LittleEndian.PutUint32(hdr[16:20], uint32(len(name)))
+		_, _ = w.Write(hdr[:])
+		_, _ = io.WriteString(w, name)
+	}
+	writeListDone := func(w io.Writer) {
+		var done [20]byte
+		copy(done[0:4], "DONE")
+		_, _ = w.Write(done[:])
+	}
+
+	srv.deviceFn = func(serial, service string, conn net.Conn) {
+		if service != "sync:" {
+			_, _ = io.WriteString(conn, "OKAY")
+			return
+		}
+		_, _ = io.WriteString(conn, "OKAY")
+		cmd, arg, err := readSyncHeader(conn)
+		if err != nil {
+			return
+		}
+		pBuf := make([]byte, arg)
+		_, _ = io.ReadFull(conn, pBuf)
+		reqPath := string(pBuf)
+
+		switch cmd {
+		case "LIST":
+			if reqPath == "/sdcard/Download" {
+				writeDent(conn, posixModeDir|0o755, 0, 1000, "sub")
+				writeDent(conn, 0o100644, 11, 2000, "report.txt")
+				writeListDone(conn)
+			} else if reqPath == "/sdcard/Download/sub" {
+				writeDent(conn, 0o100644, 5, 1500, "a.bin")
+				writeListDone(conn)
+			} else {
+				writeListDone(conn)
+			}
+		case "STAT":
+			var resp [16]byte
+			copy(resp[0:4], "STAT")
+			switch reqPath {
+			case "/sdcard/Download/sub":
+				binary.LittleEndian.PutUint32(resp[4:8], posixModeDir|0o755)
+			case "/sdcard/Download/report.txt":
+				binary.LittleEndian.PutUint32(resp[4:8], 0o100644)
+				binary.LittleEndian.PutUint32(resp[8:12], 11)
+			case "/sdcard/Download/sub/a.bin":
+				binary.LittleEndian.PutUint32(resp[4:8], 0o100644)
+				binary.LittleEndian.PutUint32(resp[8:12], 5)
+			}
+			_, _ = conn.Write(resp[:])
+		case "RECV":
+			payload := "hello world"
+			if reqPath == "/sdcard/Download/sub/a.bin" {
+				payload = "12345"
+			}
+			_ = writeSyncHeader(conn, "DATA", uint32(len(payload)))
+			_, _ = io.WriteString(conn, payload)
+			_ = writeSyncHeader(conn, "DONE", 0)
+		}
+	}
+
+	client := NewClientWithAddr("127.0.0.1", srv.port())
+	entries, err := client.ListDir(context.Background(), "DEV1", "/sdcard/Download")
+	if err != nil {
+		t.Fatalf("ListDir failed: %v", err)
+	}
+	if len(entries) != 2 || !entries[0].IsDir || entries[0].Name != "sub" || entries[1].Name != "report.txt" {
+		t.Fatalf("unexpected LIST entries: %+v", entries)
+	}
+
+	outDir := t.TempDir()
+	saved, err := client.PullPaths(context.Background(), "DEV1", []string{"/sdcard/Download/report.txt", "/sdcard/Download/sub"}, outDir, nil)
+	if err != nil {
+		t.Fatalf("PullPaths failed: %v", err)
+	}
+	if len(saved) != 2 {
+		t.Fatalf("expected 2 saved top-level targets, got %v", saved)
+	}
+	got1, err := os.ReadFile(filepath.Join(outDir, "report.txt"))
+	if err != nil || string(got1) != "hello world" {
+		t.Fatalf("unexpected pulled file content: %q err=%v", string(got1), err)
+	}
+	got2, err := os.ReadFile(filepath.Join(outDir, "sub", "a.bin"))
+	if err != nil || string(got2) != "12345" {
+		t.Fatalf("unexpected pulled nested file content: %q err=%v", string(got2), err)
+	}
+}

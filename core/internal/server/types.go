@@ -68,6 +68,18 @@ type PushFilesRequest struct {
 	TargetDir string   `json:"targetDir"`
 }
 
+// PullFilesRequest triggers async download of remote device files/folders into a local directory.
+type PullFilesRequest struct {
+	RemotePaths    []string `json:"remotePaths"`
+	LocalTargetDir string   `json:"localTargetDir"`
+}
+
+// DeviceFilesData is returned by GET /api/v1/devices/{serial}/files.
+type DeviceFilesData struct {
+	Path    string                `json:"path"`
+	Entries []adb.RemoteFileEntry `json:"entries"`
+}
+
 // InstallAPKRequest triggers async `pm install -r -t` on a device.
 type InstallAPKRequest struct {
 	APKPath string `json:"apkPath"`

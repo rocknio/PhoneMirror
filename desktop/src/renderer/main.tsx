@@ -73,13 +73,18 @@ const App: React.FC = () => {
 
   if (initError) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-        <p className="text-sm font-medium text-rose-500">{translate(locale, 'app.initFailed')}</p>
-        <p className="max-w-sm break-words text-xs text-slate-500 dark:text-slate-400">{initError}</p>
+      <div
+        role="alert"
+        className="flex h-full flex-col items-center justify-center gap-3 bg-pm-bg p-6 text-center"
+      >
+        <p className="text-sm font-medium text-rose-600 dark:text-rose-400">
+          {translate(locale, 'app.initFailed')}
+        </p>
+        <p className="select-text max-w-sm break-words text-xs text-pm-text-muted">{initError}</p>
         <button
           type="button"
           onClick={loadInitialState}
-          className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+          className="pm-focus-ring rounded-lg bg-pm-accent px-4 py-1.5 text-xs font-medium text-white hover:bg-pm-accent-hover active:scale-[0.98]"
         >
           {translate(locale, 'nav.retry')}
         </button>
@@ -89,8 +94,12 @@ const App: React.FC = () => {
 
   if (!config) {
     return (
-      <div className="flex h-full items-center justify-center bg-[var(--pm-bg)] text-xs text-slate-500 dark:text-slate-400">
-        PhoneMirror...
+      <div className="flex h-full flex-col bg-pm-bg">
+        <div className="h-12 border-b border-pm-border bg-pm-surface/90" />
+        <div className="space-y-3 p-5">
+          <div className="h-4 w-28 animate-pulse rounded bg-pm-muted" />
+          <div className="h-28 w-full animate-pulse rounded-xl border border-pm-border bg-pm-surface" />
+        </div>
       </div>
     )
   }

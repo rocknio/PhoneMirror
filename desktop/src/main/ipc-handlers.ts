@@ -80,6 +80,7 @@ function assertStringArray(val: unknown, name: string): string[] {
 export function registerIPCHandlers(deps: IPCHandlerDeps): void {
   const { coreClient, configStore, windowManager, trayManager, clipboardBridge, openMirrorForDevice } = deps
   const allowedScreenshotFiles = new Set<string>()
+  const allowedPulledDirs = new Set<string>()
   const inFlightRebuilds = new Map<string, Promise<{ sessionId: string; wsUrl: string }>>()
 
   const handle = <Args extends unknown[], Res>(
@@ -314,11 +315,48 @@ export function registerIPCHandlers(deps: IPCHandlerDeps): void {
     return { ok: true }
   })
 
-  handle('transfer:push-files', (_event, rawSerial: string, rawPaths: string[]) => {
+  handle('transfer:push-files', (_event, rawSerial: string, rawPaths: string[], rawTargetDir?: string) => {
     const serial = assertNonEmptyString(rawSerial, 'serial')
     const paths = assertStringArray(rawPaths, 'paths')
-    const targetDir = configStore.getGeneral().filePushTargetDir
+    const targetDir =
+      typeof rawTargetDir === 'string' && rawTargetDir.trim() !== ''
+        ? rawTargetDir.trim()
+        : configStore.getGeneral().filePushTargetDir
     return coreClient.pushFiles(serial, paths, targetDir)
+  })
+
+  handle('files:list', (_event, rawSerial: string, rawRemotePath: string) => {
+    const serial = assertNonEmptyString(rawSerial, 'serial')
+    const remotePath = assertNonEmptyString(rawRemotePath, 'remotePath')
+    return coreClient.listDeviceFiles(serial, remotePath)
+  })
+
+  handle('transfer:pull-files', async (_event, rawSerial: string, rawRemotePaths: string[], rawLocalDir?: string) => {
+    const serial = assertNonEmptyString(rawSerial, 'serial')
+    const remotePaths = assertStringArray(rawRemotePaths, 'remotePaths')
+    let localDir = typeof rawLocalDir === 'string' && rawLocalDir.trim() !== '' ? rawLocalDir.trim() : ''
+    if (!localDir) {
+      const picked = await dialog.showOpenDialog({
+        title: 'Select destination folder',
+        defaultPath: app.getPath('downloads'),
+        properties: ['openDirectory', 'createDirectory']
+      })
+      if (picked.canceled || !picked.filePaths[0]) {
+        return { canceled: true as const }
+      }
+      localDir = picked.filePaths[0]
+    }
+    allowedPulledDirs.add(path.resolve(localDir))
+    const res = await coreClient.pullFiles(serial, remotePaths, localDir)
+    return { canceled: false as const, localDir, ...res }
+  })
+
+  handle('dialog:pick-files-multi', async (_event, rawTitle: string) => {
+    const res = await dialog.showOpenDialog({
+      title: assertString(rawTitle, 'title'),
+      properties: ['openFile', 'multiSelections']
+    })
+    return res.canceled ? [] : res.filePaths
   })
 
   handle('transfer:install-apk', (_event, rawSerial: string, rawApkPath: string) => {
@@ -347,11 +385,18 @@ export function registerIPCHandlers(deps: IPCHandlerDeps): void {
     const resolved = path.resolve(assertNonEmptyString(rawFilePath, 'filePath'))
     const shotDir = path.resolve(resolveScreenshotDir(configStore.getGeneral().screenshotDir))
     const inShotDir = resolved === shotDir || resolved.startsWith(shotDir + path.sep)
-    if (!allowedScreenshotFiles.has(resolved) && !inShotDir) {
-      throw new Error('Rejected shell:show-in-folder path outside screenshot directory')
+    let inPulledDir = false
+    for (const d of allowedPulledDirs) {
+      if (resolved === d || resolved.startsWith(d + path.sep)) {
+        inPulledDir = true
+        break
+      }
+    }
+    if (!allowedScreenshotFiles.has(resolved) && !inShotDir && !inPulledDir) {
+      throw new Error('Rejected shell:show-in-folder path outside allowed output directories')
     }
     if (!fs.existsSync(resolved)) {
-      throw new Error('Target screenshot file does not exist')
+      throw new Error('Target file or directory does not exist')
     }
     shell.showItemInFolder(resolved)
   })

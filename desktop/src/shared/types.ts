@@ -129,9 +129,18 @@ export interface CreateSessionResponse {
   session: SessionSummary
 }
 
+export interface RemoteFileEntry {
+  name: string
+  path: string
+  isDir: boolean
+  size: number
+  mode: number
+  mtimeUnix: number
+}
+
 export interface TransferTask {
   taskId: string
-  kind: 'file_push' | 'apk_install'
+  kind: 'file_push' | 'file_pull' | 'apk_install'
   serial: string
   state: 'pending' | 'running' | 'completed' | 'failed' | 'canceled'
   stage?: string
@@ -141,6 +150,7 @@ export interface TransferTask {
   targetDir?: string
   fileName?: string
   uploadedPaths?: string[]
+  savedPaths?: string[]
   errorCode?: string
   errorMessage?: string
   updatedAtUnixMs: number

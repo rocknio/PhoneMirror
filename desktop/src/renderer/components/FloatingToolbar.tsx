@@ -2,17 +2,19 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Camera,
-  Clipboard,
+  ClipboardCheck,
   ClipboardX,
+  FolderDown,
   Home,
   Keyboard,
   Layers,
+  Minus,
   Moon,
   Pin,
   PinOff,
+  Plus,
   RotateCw,
   Sun,
-  Volume1,
   Volume2,
   VolumeX
 } from 'lucide-react'
@@ -28,7 +30,6 @@ interface FloatingToolbarProps {
   muted: boolean
   volume: number
   screenOff: boolean
-  alwaysOnTop: boolean
   clipboardSync: boolean
   inputMode: InputMode
   onBack: () => void
@@ -40,10 +41,10 @@ interface FloatingToolbarProps {
   onVolumeChange: (v: number) => void
   onToggleScreenOff: () => void
   onScreenshot: () => void
-  onToggleAlwaysOnTop: () => void
   onRotate: () => void
   onToggleClipboardSync: () => void
   onToggleInputMode: () => void
+  onOpenFiles: () => void
   onTogglePin: () => void
   onPopoverInteract?: (active: boolean) => void
 }
@@ -56,7 +57,6 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   muted,
   volume,
   screenOff,
-  alwaysOnTop,
   clipboardSync,
   inputMode,
   onBack,
@@ -68,10 +68,10 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   onVolumeChange,
   onToggleScreenOff,
   onScreenshot,
-  onToggleAlwaysOnTop,
   onRotate,
   onToggleClipboardSync,
   onToggleInputMode,
+  onOpenFiles,
   onTogglePin,
   onPopoverInteract
 }) => {
@@ -97,7 +97,6 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     if (!audioSupported || !muteBtnRef.current) return
     clearCloseTimer()
     const rect = muteBtnRef.current.getBoundingClientRect()
-    // Align right edge flush with button's left edge (transparent pr-2 bridge eliminates hover gap, R2DR-001).
     setVolumePopoverPos({
       top: Math.round(rect.top + rect.height / 2),
       right: Math.round(window.innerWidth - rect.left)
@@ -111,7 +110,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
       closePopoverTimer.current = null
       setVolumePopoverPos(null)
       onPopoverInteract?.(false)
-    }, 160)
+    }, 180)
   }, [clearCloseTimer, onPopoverInteract])
 
   useEffect(() => {
@@ -126,125 +125,209 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     }
   }, [clearCloseTimer])
 
-  const btnClass = (active = false, disabled = false) =>
-    `flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
+  // Restrained neutral monochrome chrome by default; only highlight non-default / warning / locked modes
+  // so the phone screen keeps the full color stage (2B design choice + Operate restraint).
+  const btnClass = (tone: 'neutral' | 'accent' | 'warning' = 'neutral', disabled = false) =>
+    `pm-focus-ring flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors active:scale-95 ${
       disabled
         ? 'cursor-not-allowed text-slate-600'
-        : active
-          ? 'bg-blue-600 text-white hover:bg-blue-500'
-          : 'text-slate-300 hover:bg-slate-700/80 hover:text-white'
+        : tone === 'warning'
+          ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+          : tone === 'accent'
+            ? 'bg-blue-500/20 text-blue-300 hover:bg-blue-500/30'
+            : 'text-slate-300 hover:bg-white/10 hover:text-white'
     }`
 
   const containerClass = pinned
-    ? 'relative flex h-full max-h-full w-[44px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-l border-slate-800 bg-slate-950/95 py-2'
-    : `absolute right-2 top-1/2 z-30 flex max-h-[calc(100%-16px)] w-[42px] -translate-y-1/2 flex-col items-center gap-1 overflow-y-auto rounded-xl border border-slate-700/80 bg-slate-900/90 py-2 shadow-2xl backdrop-blur transition-all duration-150 ${
+    ? 'relative flex h-full max-h-full w-[44px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-l border-white/10 bg-[#0d111a] py-2'
+    : `absolute right-2 top-1/2 z-30 flex max-h-[calc(100%-16px)] w-[42px] -translate-y-1/2 flex-col items-center gap-1 overflow-y-auto rounded-xl border border-white/15 bg-[#101622]/92 py-2 shadow-2xl backdrop-blur-md transition-all duration-150 ${
         visible ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-3 opacity-0'
       }`
 
+  const inputModeTitle =
+    inputMode === 'uhid' ? t('mirror.toolbar.inputModeUhid') : t('mirror.toolbar.inputModeHybrid')
+
   return (
     <>
-      <div className={containerClass} onScroll={closePopoverNow}>
-        <button type="button" title={t('mirror.toolbar.pin')} onClick={onTogglePin} className={btnClass(pinned)}>
-          {pinned ? <Pin className="h-4 w-4" /> : <PinOff className="h-4 w-4" />}
+      {/* Subtle right-edge discovery handle when floating toolbar is auto-hidden */}
+      {!pinned && !visible && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-1 top-1/2 z-20 h-10 w-1 -translate-y-1/2 rounded-full bg-white/30 shadow-sm transition-opacity"
+        />
+      )}
+
+      <div
+        role="toolbar"
+        aria-orientation="vertical"
+        aria-label={t('app.name')}
+        className={containerClass}
+        onScroll={closePopoverNow}
+      >
+        <button
+          type="button"
+          aria-label={t('mirror.toolbar.pin')}
+          aria-pressed={pinned}
+          title={t('mirror.toolbar.pin')}
+          onClick={onTogglePin}
+          className={btnClass(pinned ? 'accent' : 'neutral')}
+        >
+          {pinned ? <Pin className="h-4 w-4" aria-hidden="true" /> : <PinOff className="h-4 w-4" aria-hidden="true" />}
         </button>
 
-        <div className="my-0.5 h-px w-5 shrink-0 bg-slate-800" />
+        <div className="my-0.5 h-px w-5 shrink-0 bg-white/10" />
 
+        {/* Navigation group */}
         <div className="flex flex-col items-center gap-1">
-          <button type="button" title={t('mirror.toolbar.back')} onClick={onBack} className={btnClass()}>
-            <ArrowLeft className="h-4 w-4" />
+          <button
+            type="button"
+            aria-label={t('mirror.toolbar.back')}
+            title={t('mirror.toolbar.back')}
+            onClick={onBack}
+            className={btnClass()}
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           </button>
-          <button type="button" title={t('mirror.toolbar.home')} onClick={onHome} className={btnClass()}>
-            <Home className="h-4 w-4" />
+          <button
+            type="button"
+            aria-label={t('mirror.toolbar.home')}
+            title={t('mirror.toolbar.home')}
+            onClick={onHome}
+            className={btnClass()}
+          >
+            <Home className="h-4 w-4" aria-hidden="true" />
           </button>
-          <button type="button" title={t('mirror.toolbar.recents')} onClick={onRecents} className={btnClass()}>
-            <Layers className="h-4 w-4" />
+          <button
+            type="button"
+            aria-label={t('mirror.toolbar.recents')}
+            title={t('mirror.toolbar.recents')}
+            onClick={onRecents}
+            className={btnClass()}
+          >
+            <Layers className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="my-0.5 h-px w-5 shrink-0 bg-slate-800" />
+        <div className="my-0.5 h-px w-5 shrink-0 bg-white/10" />
 
+        {/* Audio group: distinct Plus / Minus icons for phone volume vs Volume2/VolumeX for desktop mute */}
         <div className="flex flex-col items-center gap-1">
-          <button type="button" title={t('mirror.toolbar.volUp')} onClick={onVolUp} className={btnClass()}>
-            <Volume2 className="h-4 w-4" />
+          <button
+            type="button"
+            aria-label={t('mirror.toolbar.volUp')}
+            title={t('mirror.toolbar.volUp')}
+            onClick={onVolUp}
+            className={btnClass()}
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
           </button>
-          <button type="button" title={t('mirror.toolbar.volDown')} onClick={onVolDown} className={btnClass()}>
-            <Volume1 className="h-4 w-4" />
+          <button
+            type="button"
+            aria-label={t('mirror.toolbar.volDown')}
+            title={t('mirror.toolbar.volDown')}
+            onClick={onVolDown}
+            className={btnClass()}
+          >
+            <Minus className="h-4 w-4" aria-hidden="true" />
           </button>
 
           <button
             ref={muteBtnRef}
             type="button"
             disabled={!audioSupported}
+            aria-label={audioSupported ? t('mirror.toolbar.mute') : t('mirror.toolbar.audioUnsupported')}
+            aria-pressed={audioSupported ? muted : undefined}
             title={audioSupported ? t('mirror.toolbar.mute') : t('mirror.toolbar.audioUnsupported')}
             onMouseEnter={openVolumePopover}
             onMouseLeave={scheduleClosePopover}
+            onFocus={openVolumePopover}
+            onBlur={scheduleClosePopover}
             onClick={onToggleMute}
-            className={btnClass(!muted && audioSupported, !audioSupported)}
+            className={btnClass(audioSupported && (muted || volume === 0) ? 'warning' : 'neutral', !audioSupported)}
           >
             {!audioSupported || muted || volume === 0 ? (
-              <VolumeX className="h-4 w-4" />
+              <VolumeX className="h-4 w-4" aria-hidden="true" />
             ) : (
-              <Volume2 className="h-4 w-4" />
+              <Volume2 className="h-4 w-4" aria-hidden="true" />
             )}
           </button>
         </div>
 
-        <div className="my-0.5 h-px w-5 shrink-0 bg-slate-800" />
+        <div className="my-0.5 h-px w-5 shrink-0 bg-white/10" />
 
+        {/* Capture & display group */}
         <div className="flex flex-col items-center gap-1">
           <button
             type="button"
-            title={t('mirror.toolbar.screenOff')}
-            onClick={onToggleScreenOff}
-            className={btnClass(screenOff)}
-          >
-            {screenOff ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
+            aria-label={t('mirror.toolbar.screenshot')}
             title={t('mirror.toolbar.screenshot')}
             onClick={onScreenshot}
             className={btnClass()}
           >
-            <Camera className="h-4 w-4" />
+            <Camera className="h-4 w-4" aria-hidden="true" />
           </button>
           <button
             type="button"
+            aria-label={t('mirror.toolbar.files')}
+            title={t('mirror.toolbar.files')}
+            onClick={onOpenFiles}
+            className={btnClass()}
+          >
+            <FolderDown className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label={t('mirror.toolbar.screenOff')}
+            aria-pressed={screenOff}
+            title={t('mirror.toolbar.screenOff')}
+            onClick={onToggleScreenOff}
+            className={btnClass(screenOff ? 'accent' : 'neutral')}
+          >
+            {screenOff ? <Moon className="h-4 w-4" aria-hidden="true" /> : <Sun className="h-4 w-4" aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            aria-label={t('mirror.toolbar.rotate')}
             title={t('mirror.toolbar.rotate')}
             onClick={onRotate}
             className={btnClass()}
           >
-            <RotateCw className="h-4 w-4" />
+            <RotateCw className="h-4 w-4" aria-hidden="true" />
           </button>
+        </div>
+
+        <div className="my-0.5 h-px w-5 shrink-0 bg-white/10" />
+
+        {/* Input & clipboard group */}
+        <div className="flex flex-col items-center gap-1">
           <button
             type="button"
+            aria-label={t('mirror.toolbar.clipboardSync')}
+            aria-pressed={clipboardSync}
             title={t('mirror.toolbar.clipboardSync')}
             onClick={onToggleClipboardSync}
-            className={btnClass(clipboardSync)}
+            className={btnClass(!clipboardSync ? 'warning' : 'neutral')}
           >
-            {clipboardSync ? <Clipboard className="h-4 w-4" /> : <ClipboardX className="h-4 w-4" />}
+            {clipboardSync ? (
+              <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <ClipboardX className="h-4 w-4" aria-hidden="true" />
+            )}
           </button>
           <button
             type="button"
-            title={`${t('mirror.toolbar.inputMode')} (${inputMode.toUpperCase()})`}
+            aria-label={inputModeTitle}
+            aria-pressed={inputMode === 'uhid'}
+            title={inputModeTitle}
             onClick={onToggleInputMode}
-            className={btnClass(inputMode === 'uhid')}
+            className={btnClass(inputMode === 'uhid' ? 'accent' : 'neutral')}
           >
-            <Keyboard className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            title={t('mirror.toolbar.alwaysOnTop')}
-            onClick={onToggleAlwaysOnTop}
-            className={btnClass(alwaysOnTop)}
-          >
-            <span className="text-[10px] font-bold">TOP</span>
+            <Keyboard className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {/* Transparent pr-2 hover bridge touches muteBtn's left edge directly + 160ms close delay prevents disappearing (R2DR-001) */}
+      {/* Seamless pr-2 hover/focus bridge volume popover */}
       {volumePopoverPos && audioSupported && (
         <div
           style={{ top: volumePopoverPos.top, right: volumePopoverPos.right }}
@@ -255,16 +338,26 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           onMouseLeave={scheduleClosePopover}
           className="fixed z-50 -translate-y-1/2 pr-2"
         >
-          <div className="flex items-center rounded-lg border border-slate-700 bg-slate-900/95 px-2.5 py-2 shadow-xl">
+          <div className="flex items-center gap-2 rounded-xl border border-white/15 bg-[#101622]/95 px-3 py-2 shadow-2xl backdrop-blur-md">
             <input
               type="range"
               min={0}
               max={1}
               step={0.05}
               value={muted ? 0 : volume}
+              aria-label={t('mirror.toolbar.volumeSlider')}
+              aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)}%`}
+              onFocus={() => {
+                clearCloseTimer()
+                onPopoverInteract?.(true)
+              }}
+              onBlur={scheduleClosePopover}
               onChange={(e) => onVolumeChange(Number(e.target.value))}
-              className="h-1.5 w-20 accent-blue-500"
+              className="h-1.5 w-20 cursor-pointer accent-blue-500"
             />
+            <span className="w-7 text-right tabular-nums text-[11px] text-slate-300">
+              {Math.round((muted ? 0 : volume) * 100)}%
+            </span>
           </div>
         </div>
       )}

@@ -2,6 +2,7 @@ import React from 'react'
 import { AlertTriangle, ShieldAlert, X } from 'lucide-react'
 import type { I18nKey, LocaleCode } from '../i18n'
 import { translate } from '../i18n'
+import { useAccessibleDialog } from './useDialog'
 
 interface RomPermissionGuideProps {
   locale: LocaleCode
@@ -16,6 +17,7 @@ export const RomPermissionGuide: React.FC<RomPermissionGuideProps> = ({
   vendor,
   onClose
 }) => {
+  const dialogRef = useAccessibleDialog(true, onClose)
   const t = (key: I18nKey) => translate(locale, key)
   const vendorKey = ((): I18nKey => {
     switch (vendor) {
@@ -33,29 +35,42 @@ export const RomPermissionGuide: React.FC<RomPermissionGuideProps> = ({
   })()
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pm-guide-title"
+        tabIndex={-1}
+        className="w-full max-w-md rounded-2xl border border-pm-border bg-pm-surface p-5 text-pm-text shadow-2xl"
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             {mode === 'unauthorized' ? (
-              <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" />
+              <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" aria-hidden="true" />
             ) : (
-              <ShieldAlert className="h-5 w-5 shrink-0 text-rose-500" />
+              <ShieldAlert className="h-5 w-5 shrink-0 text-rose-500" aria-hidden="true" />
             )}
-            <h3 className="text-base font-semibold">
+            <h3 id="pm-guide-title" className="text-sm font-semibold">
               {mode === 'unauthorized' ? t('guide.unauthorized.title') : t('guide.rom.title')}
             </h3>
           </div>
           <button
             type="button"
+            aria-label={t('nav.dismiss')}
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+            className="pm-focus-ring rounded-lg p-1.5 text-pm-text-muted hover:bg-pm-muted hover:text-pm-text"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="mt-3 space-y-2.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+        <div className="mt-3 space-y-2.5 text-xs leading-relaxed text-pm-text-secondary">
           {mode === 'unauthorized' ? (
             <>
               <p>{t('guide.unauthorized.step1')}</p>
@@ -65,11 +80,11 @@ export const RomPermissionGuide: React.FC<RomPermissionGuideProps> = ({
           ) : (
             <>
               <p>{t('guide.rom.subtitle')}</p>
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200">
+              <div className="rounded-xl border border-amber-300/70 bg-amber-50 p-3 text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-100">
                 {t(vendorKey)}
               </div>
               {vendorKey !== 'guide.rom.generic' && (
-                <p className="text-xs text-slate-500 dark:text-slate-400">{t('guide.rom.generic')}</p>
+                <p className="text-pm-text-muted">{t('guide.rom.generic')}</p>
               )}
             </>
           )}
@@ -79,7 +94,7 @@ export const RomPermissionGuide: React.FC<RomPermissionGuideProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg bg-blue-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
+            className="pm-focus-ring rounded-lg bg-pm-accent px-4 py-1.5 text-xs font-medium text-white hover:bg-pm-accent-hover active:scale-[0.98]"
           >
             {t('guide.close')}
           </button>
