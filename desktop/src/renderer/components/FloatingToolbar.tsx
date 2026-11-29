@@ -10,8 +10,6 @@ import {
   Layers,
   Minus,
   Moon,
-  Pin,
-  PinOff,
   Plus,
   RotateCw,
   Sun,
@@ -24,8 +22,6 @@ import { translate } from '../i18n'
 
 interface FloatingToolbarProps {
   locale: LocaleCode
-  pinned: boolean
-  visible: boolean
   audioSupported: boolean
   muted: boolean
   volume: number
@@ -45,14 +41,14 @@ interface FloatingToolbarProps {
   onToggleClipboardSync: () => void
   onToggleInputMode: () => void
   onOpenFiles: () => void
-  onTogglePin: () => void
-  onPopoverInteract?: (active: boolean) => void
 }
 
+/**
+ * Always-visible docked right-side control rail sitting OUTSIDE the phone screen canvas
+ * so it never overlaps the mirrored display or interferes with mouse/touch operations.
+ */
 export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   locale,
-  pinned,
-  visible,
   audioSupported,
   muted,
   volume,
@@ -71,9 +67,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   onRotate,
   onToggleClipboardSync,
   onToggleInputMode,
-  onOpenFiles,
-  onTogglePin,
-  onPopoverInteract
+  onOpenFiles
 }) => {
   const [volumePopoverPos, setVolumePopoverPos] = useState<{ top: number; right: number } | null>(null)
   const muteBtnRef = useRef<HTMLButtonElement | null>(null)
@@ -90,8 +84,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   const closePopoverNow = useCallback(() => {
     clearCloseTimer()
     setVolumePopoverPos(null)
-    onPopoverInteract?.(false)
-  }, [clearCloseTimer, onPopoverInteract])
+  }, [clearCloseTimer])
 
   const openVolumePopover = useCallback(() => {
     if (!audioSupported || !muteBtnRef.current) return
@@ -101,23 +94,21 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
       top: Math.round(rect.top + rect.height / 2),
       right: Math.round(window.innerWidth - rect.left)
     })
-    onPopoverInteract?.(true)
-  }, [audioSupported, clearCloseTimer, onPopoverInteract])
+  }, [audioSupported, clearCloseTimer])
 
   const scheduleClosePopover = useCallback(() => {
     clearCloseTimer()
     closePopoverTimer.current = setTimeout(() => {
       closePopoverTimer.current = null
       setVolumePopoverPos(null)
-      onPopoverInteract?.(false)
     }, 180)
-  }, [clearCloseTimer, onPopoverInteract])
+  }, [clearCloseTimer])
 
   useEffect(() => {
-    if (!visible || !audioSupported) {
+    if (!audioSupported) {
       closePopoverNow()
     }
-  }, [visible, audioSupported, closePopoverNow])
+  }, [audioSupported, closePopoverNow])
 
   useEffect(() => {
     return () => {
@@ -125,8 +116,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     }
   }, [clearCloseTimer])
 
-  // Restrained neutral monochrome chrome by default; only highlight non-default / warning / locked modes
-  // so the phone screen keeps the full color stage (2B design choice + Operate restraint).
+  // Restrained neutral monochrome chrome; highlight only non-default/warning/active modes.
   const btnClass = (tone: 'neutral' | 'accent' | 'warning' = 'neutral', disabled = false) =>
     `pm-focus-ring flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors active:scale-95 ${
       disabled
@@ -138,45 +128,18 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
             : 'text-slate-300 hover:bg-white/10 hover:text-white'
     }`
 
-  const containerClass = pinned
-    ? 'relative flex h-full max-h-full w-[44px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-l border-white/10 bg-[#0d111a] py-2'
-    : `absolute right-2 top-1/2 z-30 flex max-h-[calc(100%-16px)] w-[42px] -translate-y-1/2 flex-col items-center gap-1 overflow-y-auto rounded-xl border border-white/15 bg-[#101622]/92 py-2 shadow-2xl backdrop-blur-md transition-all duration-150 ${
-        visible ? 'translate-x-0 opacity-100' : 'pointer-events-none translate-x-3 opacity-0'
-      }`
-
   const inputModeTitle =
     inputMode === 'uhid' ? t('mirror.toolbar.inputModeUhid') : t('mirror.toolbar.inputModeHybrid')
 
   return (
     <>
-      {/* Subtle right-edge discovery handle when floating toolbar is auto-hidden */}
-      {!pinned && !visible && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute right-1 top-1/2 z-20 h-10 w-1 -translate-y-1/2 rounded-full bg-white/30 shadow-sm transition-opacity"
-        />
-      )}
-
       <div
         role="toolbar"
         aria-orientation="vertical"
         aria-label={t('app.name')}
-        className={containerClass}
+        className="relative flex h-full max-h-full w-[44px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-l border-white/10 bg-[#0d111a] py-2"
         onScroll={closePopoverNow}
       >
-        <button
-          type="button"
-          aria-label={t('mirror.toolbar.pin')}
-          aria-pressed={pinned}
-          title={t('mirror.toolbar.pin')}
-          onClick={onTogglePin}
-          className={btnClass(pinned ? 'accent' : 'neutral')}
-        >
-          {pinned ? <Pin className="h-4 w-4" aria-hidden="true" /> : <PinOff className="h-4 w-4" aria-hidden="true" />}
-        </button>
-
-        <div className="my-0.5 h-px w-5 shrink-0 bg-white/10" />
-
         {/* Navigation group */}
         <div className="flex flex-col items-center gap-1">
           <button
@@ -210,7 +173,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
 
         <div className="my-0.5 h-px w-5 shrink-0 bg-white/10" />
 
-        {/* Audio group: distinct Plus / Minus icons for phone volume vs Volume2/VolumeX for desktop mute */}
+        {/* Audio group */}
         <div className="flex flex-col items-center gap-1">
           <button
             type="button"
@@ -331,10 +294,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
       {volumePopoverPos && audioSupported && (
         <div
           style={{ top: volumePopoverPos.top, right: volumePopoverPos.right }}
-          onMouseEnter={() => {
-            clearCloseTimer()
-            onPopoverInteract?.(true)
-          }}
+          onMouseEnter={clearCloseTimer}
           onMouseLeave={scheduleClosePopover}
           className="fixed z-50 -translate-y-1/2 pr-2"
         >
@@ -347,10 +307,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
               value={muted ? 0 : volume}
               aria-label={t('mirror.toolbar.volumeSlider')}
               aria-valuetext={`${Math.round((muted ? 0 : volume) * 100)}%`}
-              onFocus={() => {
-                clearCloseTimer()
-                onPopoverInteract?.(true)
-              }}
+              onFocus={clearCloseTimer}
               onBlur={scheduleClosePopover}
               onChange={(e) => onVolumeChange(Number(e.target.value))}
               className="h-1.5 w-20 cursor-pointer accent-blue-500"

@@ -27,7 +27,7 @@ export const DEFAULT_DEVICE_PREFERENCE: DevicePreference = {
   clipboardSync: true,
   inputMode: 'hybrid',
   alwaysOnTop: false,
-  toolbarPinned: false
+  toolbarPinned: true
 }
 
 export function createDefaultAppConfig(): AppConfig {

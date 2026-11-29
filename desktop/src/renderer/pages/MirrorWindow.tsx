@@ -58,8 +58,6 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
   const [alwaysOnTop, setAlwaysOnTop] = useState(false)
   const [clipboardSync, setClipboardSync] = useState(true)
   const [inputMode, setInputMode] = useState<InputMode>('hybrid')
-  const [toolbarPinned, setToolbarPinned] = useState(false)
-  const [toolbarVisible, setToolbarVisible] = useState(false)
   const [dragKind, setDragKind] = useState<'none' | 'apk' | 'any'>('none')
   const [tasks, setTasks] = useState<TransferTask[]>([])
   const [screenshotNotice, setScreenshotNotice] = useState<ScreenshotResult | null>(null)
@@ -76,14 +74,12 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
   const activeSessionIdRef = useRef<string>(sessionId)
   const inputModeRef = useRef<InputMode>('hybrid')
   const lastNonZeroVolumeRef = useRef<number>(1)
-  const popoverActiveRef = useRef<boolean>(false)
   const audioStateRef = useRef({
     windowMuted: false,
     windowVolume: 1,
     muteUnfocusedAudio: config.general.muteUnfocusedAudio,
     windowFocused: true
   })
-  const hideToolbarTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const screenshotTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const taskCleanupTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const hevcFallbackTriggered = useRef(false)
@@ -165,7 +161,6 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
 
   useEffect(() => {
     return () => {
-      if (hideToolbarTimer.current) clearTimeout(hideToolbarTimer.current)
       if (screenshotTimer.current) clearTimeout(screenshotTimer.current)
       for (const timer of taskCleanupTimers.current.values()) {
         clearTimeout(timer)
@@ -199,7 +194,6 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
       setClipboardSync(boot.devicePref.clipboardSync)
       setInputMode(boot.devicePref.inputMode)
       inputModeRef.current = boot.devicePref.inputMode
-      setToolbarPinned(boot.devicePref.toolbarPinned)
     })
   }, [sessionId])
 
@@ -526,23 +520,6 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
     }
   }, [bootstrap, wsUrl, sendBinary, focusIMEProxy])
 
-  const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (toolbarPinned) return
-    const rect = e.currentTarget.getBoundingClientRect()
-    const nearRight = rect.right - e.clientX <= 46
-    if (nearRight || popoverActiveRef.current) {
-      if (hideToolbarTimer.current) clearTimeout(hideToolbarTimer.current)
-      setToolbarVisible(true)
-    } else if (toolbarVisible) {
-      if (hideToolbarTimer.current) clearTimeout(hideToolbarTimer.current)
-      hideToolbarTimer.current = setTimeout(() => {
-        if (!popoverActiveRef.current) {
-          setToolbarVisible(false)
-        }
-      }, 600)
-    }
-  }
-
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault()
     const fileItems = Array.from(e.dataTransfer.items).filter((i) => i.kind === 'file')
@@ -670,13 +647,6 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
     await window.phoneMirror.setAlwaysOnTop(activeSessionIdRef.current, next)
   }
 
-  const toggleToolbarPin = async () => {
-    if (!bootstrap) return
-    const next = !toolbarPinned
-    setToolbarPinned(next)
-    await window.phoneMirror.setToolbarPinned(activeSessionIdRef.current, next)
-  }
-
   const handleToggleMute = () => {
     if (!bootstrap) return
     if (muted || volume === 0) {
@@ -766,14 +736,8 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
         </div>
       </div>
 
-      {/* Main black-bar-free video stage + floating/pinned toolbar */}
-      <div
-        className="relative flex flex-1 overflow-hidden bg-black"
-        onMouseMove={handleStageMouseMove}
-        onMouseLeave={() => {
-          if (!toolbarPinned && !popoverActiveRef.current) setToolbarVisible(false)
-        }}
-      >
+      {/* Main black-bar-free video stage + always-docked external right toolbar */}
+      <div className="relative flex flex-1 overflow-hidden bg-black">
         <div className="relative flex-1 overflow-hidden bg-black">
           <canvas
             ref={canvasRef}
@@ -904,8 +868,6 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
 
         <FloatingToolbar
           locale={locale}
-          pinned={toolbarPinned}
-          visible={toolbarPinned || toolbarVisible}
           audioSupported={audioSupported}
           muted={muted}
           volume={volume}
@@ -925,14 +887,6 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
           onToggleClipboardSync={() => void toggleClipboardSync()}
           onToggleInputMode={() => void toggleInputMode()}
           onOpenFiles={() => setFileBrowserOpen(true)}
-          onTogglePin={() => void toggleToolbarPin()}
-          onPopoverInteract={(active) => {
-            popoverActiveRef.current = active
-            if (active) {
-              if (hideToolbarTimer.current) clearTimeout(hideToolbarTimer.current)
-              setToolbarVisible(true)
-            }
-          }}
         />
       </div>
 

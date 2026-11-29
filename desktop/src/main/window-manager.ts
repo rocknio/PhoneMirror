@@ -202,7 +202,8 @@ export class WindowManager {
     const workArea = targetDisplay.workArea
 
     const preferredHeight = pref.windowBounds?.height ?? Math.min(780, Math.floor(workArea.height * 0.82))
-    const initialSize = computeWindowSizeForVideo(videoW, videoH, preferredHeight, pref.toolbarPinned, workArea)
+    const toolbarDocked = true
+    const initialSize = computeWindowSizeForVideo(videoW, videoH, preferredHeight, toolbarDocked, workArea)
 
     let x = savedX
     let y = savedY
@@ -268,7 +269,7 @@ export class WindowManager {
       window: win,
       videoWidth: videoW,
       videoHeight: videoH,
-      toolbarPinned: pref.toolbarPinned,
+      toolbarPinned: toolbarDocked,
       bootstrap,
       persistTimer: null,
       flushPersist: () => {
