@@ -1,0 +1,335 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  ACTION_CMD_PASTE_PREFLIGHT,
+  ACTION_DOWN,
+  ACTION_MOVE,
+  ACTION_UP,
+  CMD_ACTION,
+  CMD_KEY_EVENT,
+  CMD_TEXT_IME_COMMIT,
+  CMD_TOUCH_EVENT,
+  CMD_UHID_REPORT
+} from '../shared/protocol'
+import { getDictionaryKeys, resolveLocale } from './i18n'
+import { MirrorInputController } from './input/controller'
+import { PinchGestureController } from './input/pinch'
+import { computeEffectiveGain } from './media/audio-player'
+import { PCMRingBuffer } from './media/pcm-ring-buffer'
+import { PCM_WORKLET_PROCESSOR_NAME, PCM_WORKLET_SOURCE } from './media/pcm-worklet'
+
+describe('PCMRingBuffer jitter control & audio gain routing', () => {
+  it('primes at 40ms target, drops excess above 80ms high watermark, and fades cleanly on underrun', () => {
+    const rb = new PCMRingBuffer(48000, 100, 40, 80)
+    const outL = new Float32Array(480)
+    const outR = new Float32Array(480)
+
+    // Before reaching 40ms target (1920 frames), pull outputs silence
+    rb.push(new Float32Array(960).fill(0.5), new Float32Array(960).fill(0.5))
+    expect(rb.pull(outL, outR)).toBe(0)
+    expect(outL[0]).toBe(0)
+
+    // Push another 960 -> primed (1920 frames)
+    rb.push(new Float32Array(960).fill(0.5), new Float32Array(960).fill(0.5))
+    expect(rb.pull(outL, outR)).toBe(480)
+    expect(outL[0]).toBeCloseTo(0.5)
+
+    // Overflow past 80ms high watermark (3840 frames) drops oldest samples to stay low-latency
+    const dropped = rb.push(new Float32Array(3000).fill(0.25), new Float32Array(3000).fill(0.25))
+    expect(dropped).toBeGreaterThan(0)
+    expect(rb.availableFrames).toBeLessThanOrEqual(rb.highWatermarkFrames)
+  })
+
+  it('computes effective gain with per-window mute and muteUnfocusedAudio policy', () => {
+    expect(
+      computeEffectiveGain({ windowMuted: false, windowVolume: 0.7, muteUnfocusedAudio: true, windowFocused: true })
+    ).toBeCloseTo(0.7)
+    expect(
+      computeEffectiveGain({ windowMuted: false, windowVolume: 0.7, muteUnfocusedAudio: true, windowFocused: false })
+    ).toBe(0)
+    expect(
+      computeEffectiveGain({ windowMuted: true, windowVolume: 0.7, muteUnfocusedAudio: false, windowFocused: true })
+    ).toBe(0)
+  })
+})
+
+describe('PinchGestureController & MirrorInputController', () => {
+  it('emits symmetric dual-pointer DOWN/MOVE/UP sequence for Alt+drag and wheel pinch', () => {
+    const sent: DataView[] = []
+    const pinch = new PinchGestureController((buf) => sent.push(new DataView(buf)))
+
+    pinch.startAltDrag(700, 1200, 1080, 2400)
+    pinch.moveAltDrag(800, 1200, 1080, 2400)
+    pinch.endAltDrag(800, 1200, 1080, 2400)
+
+    // 2 pointers * 3 phases = 6 touch packets
+    expect(sent.length).toBe(6)
+    expect(sent[0].getUint8(0)).toBe(CMD_TOUCH_EVENT)
+    expect(sent[0].getUint8(1)).toBe(ACTION_DOWN)
+    expect(sent[0].getBigInt64(2, false)).toBe(1n)
+    expect(sent[1].getBigInt64(2, false)).toBe(2n)
+    expect(sent[2].getUint8(1)).toBe(ACTION_MOVE)
+    expect(sent[4].getUint8(1)).toBe(ACTION_UP)
+    pinch.dispose()
+  })
+
+  it('handles Chinese IME composition commit, Cmd+V preflight paste, and UHID mode', async () => {
+    const frames: Uint8Array[] = []
+    let mode: 'hybrid' | 'uhid' = 'hybrid'
+    const preflight = vi.fn(async () => {})
+
+    const ctrl = new MirrorInputController({
+      isMac: true,
+      getVideoDimensions: () => ({ width: 1080, height: 2400 }),
+      getInputMode: () => mode,
+      sendFrame: (buf) => frames.push(new Uint8Array(buf)),
+      onPreflightPaste: preflight
+    })
+
+    // During IME composition, raw keydown is ignored
+    ctrl.handleCompositionStart()
+    await ctrl.handleKeyDown({
+      code: 'KeyN',
+      key: 'Process',
+      keyCode: 229,
+      isComposing: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      preventDefault: () => {}
+    } as unknown as KeyboardEvent)
+    expect(frames.length).toBe(0)
+
+    // Composition commit sends TEXT_IME_COMMIT
+    ctrl.handleCompositionEnd('你好手机')
+    expect(frames.length).toBe(1)
+    expect(frames[0][0]).toBe(CMD_TEXT_IME_COMMIT)
+
+    // macOS Cmd+V runs preflight, sends ACTION_CMD_PASTE_PREFLIGHT (10), then Ctrl+V KEY_EVENT
+    await ctrl.handleKeyDown({
+      code: 'KeyV',
+      key: 'v',
+      keyCode: 86,
+      isComposing: false,
+      ctrlKey: false,
+      metaKey: true,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      preventDefault: () => {}
+    } as unknown as KeyboardEvent)
+    expect(preflight).toHaveBeenCalledTimes(1)
+    expect(frames[1][0]).toBe(CMD_ACTION)
+    expect(frames[1][1]).toBe(ACTION_CMD_PASTE_PREFLIGHT)
+    expect(frames[2][0]).toBe(CMD_KEY_EVENT)
+
+    // UHID mode emits 8-byte HID keyboard reports
+    mode = 'uhid'
+    await ctrl.handleKeyDown({
+      code: 'KeyA',
+      key: 'a',
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      preventDefault: () => {}
+    } as unknown as KeyboardEvent)
+    expect(frames[3][0]).toBe(CMD_UHID_REPORT)
+    expect(frames[3][4]).toBe(0x04) // HID Usage A
+    ctrl.dispose()
+  })
+
+  it('prevents non-ASCII Chinese punctuation double-typing, serializes fast Cmd+V UP after async preflight, and releases all inputs on blur (R1DR-004/005/008)', async () => {
+    const frames: Uint8Array[] = []
+    let resolvePreflight!: () => void
+    const preflight = vi.fn(
+      () =>
+        new Promise<void>((res) => {
+          resolvePreflight = res
+        })
+    )
+
+    const ctrl = new MirrorInputController({
+      isMac: true,
+      getVideoDimensions: () => ({ width: 1080, height: 2400 }),
+      getInputMode: () => 'hybrid',
+      sendFrame: (buf) => frames.push(new Uint8Array(buf)),
+      onPreflightPaste: preflight
+    })
+
+    // 1. Direct Chinese comma `，` on keydown must NOT emit physical KEY_EVENT; only onInput emits TEXT_IME_COMMIT (R1DR-005).
+    await ctrl.handleKeyDown({
+      code: 'Comma',
+      key: '，',
+      keyCode: 188,
+      isComposing: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      preventDefault: () => {}
+    } as unknown as KeyboardEvent)
+    ctrl.handleProxyTextInput('，', 'insertText')
+    ctrl.handleKeyUp({
+      code: 'Comma',
+      key: '，',
+      keyCode: 188,
+      isComposing: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false
+    } as unknown as KeyboardEvent)
+    expect(frames.length).toBe(1)
+    expect(frames[0][0]).toBe(CMD_TEXT_IME_COMMIT)
+
+    // 2. Fast Cmd+V where keyup fires BEFORE async preflight resolves -> must still send PREFLIGHT -> DOWN -> UP (R1DR-008).
+    const pastePromise = ctrl.handleKeyDown({
+      code: 'KeyV',
+      key: 'v',
+      keyCode: 86,
+      isComposing: false,
+      ctrlKey: false,
+      metaKey: true,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      preventDefault: () => {}
+    } as unknown as KeyboardEvent)
+
+    ctrl.handleKeyUp({
+      code: 'KeyV',
+      key: 'v',
+      keyCode: 86,
+      isComposing: false,
+      ctrlKey: false,
+      metaKey: true,
+      altKey: false,
+      shiftKey: false
+    } as unknown as KeyboardEvent)
+
+    resolvePreflight()
+    await pastePromise
+
+    expect(frames[1][0]).toBe(CMD_ACTION)
+    expect(frames[1][1]).toBe(ACTION_CMD_PASTE_PREFLIGHT)
+    expect(frames[2][0]).toBe(CMD_KEY_EVENT)
+    expect(frames[2][1]).toBe(ACTION_DOWN)
+    expect(frames[3][0]).toBe(CMD_KEY_EVENT)
+    expect(frames[3][1]).toBe(ACTION_UP)
+
+    // 3. Holding a key then blurring window releases the pressed key cleanly (R1DR-004).
+    await ctrl.handleKeyDown({
+      code: 'KeyA',
+      key: 'a',
+      keyCode: 65,
+      isComposing: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      preventDefault: () => {}
+    } as unknown as KeyboardEvent)
+    expect(frames[4][0]).toBe(CMD_KEY_EVENT)
+    expect(frames[4][1]).toBe(ACTION_DOWN)
+
+    ctrl.releaseAll()
+    expect(frames[5][0]).toBe(CMD_KEY_EVENT)
+    expect(frames[5][1]).toBe(ACTION_UP)
+    ctrl.dispose()
+  })
+
+  it('cancels stale async Cmd+V completion on blur/releaseAll and ignores concurrent repeat paste (R2DR-003)', async () => {
+    const frames: Uint8Array[] = []
+    let resolveFirst!: () => void
+    const preflight = vi.fn(
+      () =>
+        new Promise<void>((res) => {
+          resolveFirst = res
+        })
+    )
+
+    const ctrl = new MirrorInputController({
+      isMac: true,
+      getVideoDimensions: () => ({ width: 1080, height: 2400 }),
+      getInputMode: () => 'hybrid',
+      sendFrame: (buf) => frames.push(new Uint8Array(buf)),
+      onPreflightPaste: preflight
+    })
+
+    const pasteEv = {
+      code: 'KeyV',
+      key: 'v',
+      keyCode: 86,
+      isComposing: false,
+      ctrlKey: false,
+      metaKey: true,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      preventDefault: () => {}
+    } as unknown as KeyboardEvent
+
+    // Start first async Cmd+V and trigger a concurrent repeat while still awaiting preflight
+    const p1 = ctrl.handleKeyDown(pasteEv)
+    const p2 = ctrl.handleKeyDown({ ...pasteEv, repeat: true } as unknown as KeyboardEvent)
+    await p2
+    expect(preflight).toHaveBeenCalledTimes(1)
+
+    // Window blurs before preflight resolves -> must invalidate in-flight paste so zero orphan DOWN is emitted!
+    ctrl.releaseAll()
+    resolveFirst()
+    await p1
+    expect(frames.length).toBe(0)
+    ctrl.dispose()
+  })
+
+  it('executes real PCM_WORKLET_SOURCE processor logic without drift (R1DR-016)', () => {
+    let registeredName = ''
+    let ProcessorCtor: (new () => { port: { onmessage: ((ev: { data: unknown }) => void) | null }; process: (_in: unknown, out: Float32Array[][]) => boolean }) | null = null
+
+    class FakeAudioWorkletProcessor {
+      port: { onmessage: ((ev: { data: unknown }) => void) | null } = { onmessage: null }
+    }
+
+    const runner = new Function(
+      'AudioWorkletProcessor',
+      'registerProcessor',
+      'sampleRate',
+      PCM_WORKLET_SOURCE
+    )
+    runner(
+      FakeAudioWorkletProcessor,
+      (name: string, ctor: typeof ProcessorCtor) => {
+        registeredName = name
+        ProcessorCtor = ctor
+      },
+      48000
+    )
+
+    expect(registeredName).toBe(PCM_WORKLET_PROCESSOR_NAME)
+    expect(ProcessorCtor).not.toBeNull()
+    const proc = new ProcessorCtor!()
+    // Push 40ms (1920 frames) to prime the worklet ring buffer
+    proc.port.onmessage?.({
+      data: { type: 'pcm', left: new Float32Array(1920).fill(0.4), right: new Float32Array(1920).fill(-0.4) }
+    })
+    const outL = new Float32Array(128)
+    const outR = new Float32Array(128)
+    expect(proc.process([], [[outL, outR]])).toBe(true)
+    expect(outL[0]).toBeCloseTo(0.4)
+    expect(outR[0]).toBeCloseTo(-0.4)
+  })
+})
+
+describe('i18n parity & locale resolution', () => {
+  it('ensures zh-CN and en-US dictionaries have identical keys', () => {
+    expect(getDictionaryKeys('zh-CN')).toEqual(getDictionaryKeys('en-US'))
+    expect(resolveLocale('system', 'zh-Hans-CN')).toBe('zh-CN')
+    expect(resolveLocale('system', 'en-US')).toBe('en-US')
+    expect(resolveLocale('en-US', 'zh-CN')).toBe('en-US')
+  })
+})

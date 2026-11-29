@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "scrcpy": {
+    "version": "3.3.4",
+    "url": "https://github.com/Genymobile/scrcpy/releases/download/v3.3.4/scrcpy-server-v3.3.4",
+    "sha256": "8588238c9a5a00aa542906b6ec7e6d5541d9ffb9b5d0f6e1bc0e365e2303079e",
+    "dest": "desktop/resources/scrcpy/scrcpy-server.jar"
+  },
+  "adb": {
+    "version": "35.0.2",
+    "platforms": {
+      "darwin-arm64": {
+        "url": "https://dl.google.com/android/repository/platform-tools_r35.0.2-darwin.zip",
+        "sha256": "1820078db90bf21628d257ff052528af1c61bb48f754b3555648f5652fa35d78",
+        "files": [
+          { "entry": "platform-tools/adb", "dest": "desktop/resources/bin/darwin-arm64/adb", "executable": true }
+        ]
+      },
+      "darwin-x64": {
+        "url": "https://dl.google.com/android/repository/platform-tools_r35.0.2-darwin.zip",
+        "sha256": "1820078db90bf21628d257ff052528af1c61bb48f754b3555648f5652fa35d78",
+        "files": [
+          { "entry": "platform-tools/adb", "dest": "desktop/resources/bin/darwin-x64/adb", "executable": true }
+        ]
+      },
+      "win32-x64": {
+        "url": "https://dl.google.com/android/repository/platform-tools_r35.0.2-win.zip",
+        "sha256": "2975a3eac0b19182748d64195375ad056986561d994fffbdc64332a516300bb9",
+        "files": [
+          { "entry": "platform-tools/adb.exe", "dest": "desktop/resources/bin/win32-x64/adb.exe", "executable": true },
+          { "entry": "platform-tools/AdbWinApi.dll", "dest": "desktop/resources/bin/win32-x64/AdbWinApi.dll", "executable": false },
+          { "entry": "platform-tools/AdbWinUsbApi.dll", "dest": "desktop/resources/bin/win32-x64/AdbWinUsbApi.dll", "executable": false }
+        ]
+      }
+    }
+  }
+}

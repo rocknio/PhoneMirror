@@ -1,0 +1,79 @@
+appId: com.phonemirror.app
+productName: PhoneMirror
+copyright: Copyright © 2026 PhoneMirror
+
+directories:
+  output: dist
+  buildResources: resources/icons
+
+files:
+  - out/**/*
+  - package.json
+
+asar: true
+
+# Extension points reserved for future code signing / notarization / auto-update:
+# publish:
+#   provider: generic
+#   url: https://updates.example.com/phonemirror
+
+mac:
+  category: public.app-category.utilities
+  artifactName: PhoneMirror-${version}-${arch}.${ext}
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+  # notarize: true
+  extraResources:
+    - from: resources/bin/darwin-${arch}
+      to: bin/darwin-${arch}
+      filter:
+        - '**/*'
+    - from: resources/scrcpy
+      to: scrcpy
+      filter:
+        - '*.jar'
+    - from: resources/icons
+      to: icons
+      filter:
+        - 'trayTemplate*.png'
+        - 'icon.png'
+
+win:
+  artifactName: PhoneMirror-${version}-${arch}-${target}.${ext}
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  # signingHashAlgorithms:
+  #   - sha256
+  extraResources:
+    - from: resources/bin/win32-${arch}
+      to: bin/win32-${arch}
+      filter:
+        - '**/*'
+    - from: resources/scrcpy
+      to: scrcpy
+      filter:
+        - '*.jar'
+    - from: resources/icons
+      to: icons
+      filter:
+        - 'trayTemplate*.png'
+        - 'icon.png'
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true

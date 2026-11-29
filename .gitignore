@@ -1,0 +1,26 @@
+# Dependencies & Build Outputs
+.cache/
+node_modules/
+desktop/node_modules/
+desktop/out/
+desktop/dist/
+desktop/release/
+
+# Fetched & Built Binaries (managed by scripts/fetch-deps.mjs & scripts/build-core.mjs)
+desktop/resources/bin/
+desktop/resources/scrcpy/
+core/bin/
+*.exe
+*.dmg
+*.zip
+*.AppImage
+
+# Logs & OS Artifacts
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.env
+.env.local
+coverage/
