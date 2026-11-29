@@ -46,7 +46,6 @@ mac:
         - 'icon.png'
 
 win:
-  artifactName: PhoneMirror-${version}-${arch}-${target}.${ext}
   target:
     - target: nsis
       arch:
@@ -72,8 +71,12 @@ win:
         - 'icon.png'
 
 nsis:
+  artifactName: PhoneMirror-${version}-${arch}-Setup.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   perMachine: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
+
+portable:
+  artifactName: PhoneMirror-${version}-${arch}-Portable.${ext}
