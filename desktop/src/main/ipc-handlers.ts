@@ -14,6 +14,7 @@ import { CoreAPIError, type CoreClient } from './core-client'
 import { handleScreenshotOutput, resolveScreenshotDir } from './screenshot'
 import { isTrustedAppUrl } from './security'
 import type { TrayManager } from './tray-manager'
+import { checkForGitHubUpdate } from './updater'
 import type { WindowManager } from './window-manager'
 
 export interface IPCHandlerDeps {
@@ -22,7 +23,11 @@ export interface IPCHandlerDeps {
   windowManager: WindowManager
   trayManager: TrayManager
   clipboardBridge: ClipboardBridge
-  openMirrorForDevice: (serial: string, preferHevcSupported?: boolean) => Promise<{ sessionId: string }>
+  openMirrorForDevice: (
+    serial: string,
+    preferHevcSupported?: boolean,
+    appOptions?: { packageName: string; appName: string; displaySpec?: string }
+  ) => Promise<{ sessionId: string }>
 }
 
 const RENDERER_INDEX_PATH = path.resolve(__dirname, '../renderer/index.html')
@@ -120,23 +125,32 @@ export function registerIPCHandlers(deps: IPCHandlerDeps): void {
 
     const task = (async () => {
       const pref = configStore.getDevicePref(deviceKey)
-      const preset = getPreset(pref.preset)
+      const preset = getPreset(pref.preset, pref.customQuality)
       const wasClipSync = clipboardBridge.isSessionSyncActive(oldSessionId) || pref.clipboardSync
+      const audioRoute = pref.audioRoute ?? (pref.audioEnabled ? 'pc' : 'device')
 
       await coreClient.deleteSession(oldSessionId).catch(() => {})
 
       const created = await coreClient.createSession({
         serial,
         preset: pref.preset,
-        maxSize: preset.maxSize,
+        maxSize: boot.session.appPackage ? 0 : preset.maxSize,
         maxFps: preset.maxFps,
         videoBitRate: preset.videoBitRate,
         videoCodec: 'h264',
-        audioEnabled: Boolean(device.audioSupported) && pref.audioEnabled,
-        screenOff: pref.screenOffOnMirror,
+        audioEnabled: Boolean(device.audioSupported) && audioRoute !== 'device',
+        audioRoute,
+        screenOff: boot.session.appPackage ? false : pref.screenOffOnMirror,
         stayAwake: pref.stayAwake,
         clipboardSync: wasClipSync,
-        inputMode: pref.inputMode
+        inputMode: pref.inputMode,
+        ...(boot.session.appPackage
+          ? {
+              newDisplaySpec: '720x1280/280',
+              startApp: `+${boot.session.appPackage}`,
+              appName: boot.session.appName || boot.session.appPackage
+            }
+          : {})
       })
 
       const wsUrl = coreClient.getStreamWsUrl(created.wsPath)
@@ -165,6 +179,22 @@ export function registerIPCHandlers(deps: IPCHandlerDeps): void {
     systemDark: nativeTheme.shouldUseDarkColors,
     version: app.getVersion()
   }))
+
+  handle('app:check-update', () => checkForGitHubUpdate(app.getVersion()))
+
+  handle('shell:open-external', (_event, rawUrl: string) => {
+    const urlStr = assertNonEmptyString(rawUrl, 'url')
+    let parsed: URL
+    try {
+      parsed = new URL(urlStr)
+    } catch {
+      throw new Error('Invalid external URL')
+    }
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com') {
+      throw new Error('Rejected external URL outside https://github.com')
+    }
+    return shell.openExternal(parsed.toString())
+  })
 
   handle('config:get', () => configStore.getConfig())
 
@@ -221,8 +251,41 @@ export function registerIPCHandlers(deps: IPCHandlerDeps): void {
       )
   )
 
+  handle('wireless:qr-start', () => coreClient.startQRPair())
+  handle('wireless:qr-status', (_event, rawId: string) =>
+    coreClient.getQRPairStatus(assertNonEmptyString(rawId, 'id'))
+  )
+  handle('wireless:qr-cancel', (_event, rawId: string) =>
+    coreClient.cancelQRPair(assertNonEmptyString(rawId, 'id'))
+  )
+
   handle('mirror:open', (_event, rawSerial: string, hevcHardwareSupported?: boolean) =>
     openMirrorForDevice(assertNonEmptyString(rawSerial, 'serial'), Boolean(hevcHardwareSupported))
+  )
+
+  handle(
+    'mirror:open-app',
+    (
+      _event,
+      rawSerial: string,
+      rawPkg: string,
+      rawAppName: string,
+      hevcHardwareSupported?: boolean,
+      rawDisplaySpec?: string
+    ) =>
+      openMirrorForDevice(assertNonEmptyString(rawSerial, 'serial'), Boolean(hevcHardwareSupported), {
+        packageName: assertNonEmptyString(rawPkg, 'packageName'),
+        appName: assertString(rawAppName, 'appName'),
+        displaySpec: typeof rawDisplaySpec === 'string' && rawDisplaySpec.trim() ? rawDisplaySpec.trim() : undefined
+      })
+  )
+
+  handle('devices:list-apps', (_event, rawSerial: string) =>
+    coreClient.listDeviceApps(assertNonEmptyString(rawSerial, 'serial'))
+  )
+
+  handle('devices:list-encoders', (_event, rawSerial: string) =>
+    coreClient.listDeviceEncoders(assertNonEmptyString(rawSerial, 'serial'))
   )
 
   handle('mirror:get-bootstrap', (_event, rawSessionId: string) =>
@@ -302,6 +365,26 @@ export function registerIPCHandlers(deps: IPCHandlerDeps): void {
     )
   })
 
+  handle('mirror:set-ghost-mode', (_event, rawSessionId: string, rawEnabled: boolean, rawOpacity?: number) => {
+    const sid = assertNonEmptyString(rawSessionId, 'sessionId')
+    const enabled = assertBoolean(rawEnabled, 'enabled')
+    const op = typeof rawOpacity === 'number' && Number.isFinite(rawOpacity) ? rawOpacity : undefined
+    return windowManager.setMirrorGhostMode(sid, enabled, op)
+  })
+
+  handle('mirror:set-ghost-opacity', (_event, rawSessionId: string, rawOpacity: number) => {
+    const sid = assertNonEmptyString(rawSessionId, 'sessionId')
+    if (typeof rawOpacity !== 'number' || !Number.isFinite(rawOpacity)) {
+      throw new Error('Invalid IPC argument: opacity must be a finite number')
+    }
+    return windowManager.setMirrorGhostOpacity(sid, rawOpacity)
+  })
+
+  handle('mirror:rebuild-session', async (_event, rawSessionId: string) => {
+    const oldSessionId = assertNonEmptyString(rawSessionId, 'sessionId')
+    return rebuildMirrorSession(oldSessionId)
+  })
+
   handle('mirror:fallback-h264', async (_event, rawSessionId: string, rawDevice: Device) => {
     const oldSessionId = assertNonEmptyString(rawSessionId, 'sessionId')
     assertPlainObject(rawDevice, 'device')
@@ -329,6 +412,22 @@ export function registerIPCHandlers(deps: IPCHandlerDeps): void {
     const serial = assertNonEmptyString(rawSerial, 'serial')
     const remotePath = assertNonEmptyString(rawRemotePath, 'remotePath')
     return coreClient.listDeviceFiles(serial, remotePath)
+  })
+
+  handle('files:mkdir', (_event, rawSerial: string, rawRemotePath: string) => {
+    const serial = assertNonEmptyString(rawSerial, 'serial')
+    const remotePath = assertNonEmptyString(rawRemotePath, 'remotePath')
+    return coreClient.makeDeviceDir(serial, remotePath)
+  })
+
+  handle('files:delete', (_event, rawSerial: string, rawRemotePaths: string[]) => {
+    const serial = assertNonEmptyString(rawSerial, 'serial')
+    const remotePaths = assertStringArray(rawRemotePaths, 'remotePaths')
+    return coreClient.deleteDeviceFiles(serial, remotePaths)
+  })
+
+  handle('media:list', (_event, rawSerial: string) => {
+    return coreClient.listDeviceMedia(assertNonEmptyString(rawSerial, 'serial'))
   })
 
   handle('transfer:pull-files', async (_event, rawSerial: string, rawRemotePaths: string[], rawLocalDir?: string) => {

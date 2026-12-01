@@ -7,9 +7,10 @@ const PRODUCTION_CSP = [
   "default-src 'self'",
   "script-src 'self' blob: data:",
   "style-src 'self' 'unsafe-inline'",
-  "connect-src 'self' ws://127.0.0.1:*",
+  "connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:*",
   "worker-src 'self' blob: data:",
-  "img-src 'self' data: blob:",
+  "img-src 'self' data: blob: http://127.0.0.1:*",
+  "media-src 'self' blob: http://127.0.0.1:*",
   "object-src 'none'",
   "base-uri 'self'"
 ].join('; ')

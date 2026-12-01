@@ -1,4 +1,4 @@
-import { BrowserWindow, screen } from 'electron'
+import { BrowserWindow, globalShortcut, screen } from 'electron'
 import path from 'node:path'
 import { formatMirrorTitle } from '../shared/device-display'
 import type {
@@ -28,6 +28,11 @@ interface MirrorEntry {
   videoWidth: number
   videoHeight: number
   toolbarPinned: boolean
+  isAppWindow: boolean
+  appPackage?: string
+  ghostMode: boolean
+  ghostOpacity: number
+  prevAlwaysOnTop: boolean
   bootstrap: MirrorBootstrap
   persistTimer: NodeJS.Timeout | null
   flushPersist: () => void
@@ -65,6 +70,33 @@ export class WindowManager {
   private dashboardWin: BrowserWindow | null = null
   private mirrors = new Map<string, MirrorEntry>()
   private manuallyClosedAt = new Map<string, number>() // serial -> epoch ms (5s cooldown)
+  private ghostHotkeyRegistered = false
+
+  private syncGhostGlobalShortcut(): void {
+    const anyGhost = Array.from(this.mirrors.values()).some((m) => m.ghostMode && !m.window.isDestroyed())
+    const accelerator = process.platform === 'darwin' ? 'CommandOrControl+Shift+G' : 'Alt+Shift+G'
+    if (anyGhost && !this.ghostHotkeyRegistered) {
+      try {
+        globalShortcut.register(accelerator, () => {
+          for (const entry of this.mirrors.values()) {
+            if (entry.ghostMode && !entry.window.isDestroyed()) {
+              this.setMirrorGhostMode(entry.sessionId, false)
+            }
+          }
+        })
+        this.ghostHotkeyRegistered = true
+      } catch {
+        // ignore if shortcut occupied
+      }
+    } else if (!anyGhost && this.ghostHotkeyRegistered) {
+      try {
+        globalShortcut.unregister(accelerator)
+      } catch {
+        // ignore
+      }
+      this.ghostHotkeyRegistered = false
+    }
+  }
 
   constructor(configStore: ConfigStore, callbacks: WindowManagerCallbacks) {
     this.configStore = configStore
@@ -94,9 +126,12 @@ export class WindowManager {
     return out
   }
 
-  focusMirrorForSerial(serial: string): string | null {
+  focusMirrorForSerial(serial: string, appPackage?: string): string | null {
     for (const entry of this.mirrors.values()) {
-      if (entry.serial === serial && !entry.window.isDestroyed()) {
+      const sameTarget = appPackage
+        ? entry.serial === serial && entry.appPackage === appPackage
+        : entry.serial === serial && !entry.isAppWindow
+      if (sameTarget && !entry.window.isDestroyed()) {
         if (entry.window.isMinimized()) entry.window.restore()
         entry.window.show()
         entry.window.focus()
@@ -189,19 +224,22 @@ export class WindowManager {
 
     const pref = this.configStore.getDevicePref(device.deviceKey)
     const general = this.configStore.getGeneral()
-    const videoW = session.width || device.width || 1080
-    const videoH = session.height || device.height || 2400
+    const isAppWindow = Boolean(session.appPackage)
+    const videoW = session.width || (isAppWindow ? 720 : device.width || 1080)
+    const videoH = session.height || (isAppWindow ? 1280 : device.height || 2400)
 
     // Pick target display BEFORE sizing so secondary/smaller monitors never overflow (R1DM-009).
-    const savedX = pref.windowBounds?.x
-    const savedY = pref.windowBounds?.y
+    const savedX = !isAppWindow ? pref.windowBounds?.x : undefined
+    const savedY = !isAppWindow ? pref.windowBounds?.y : undefined
     const targetDisplay =
       typeof savedX === 'number' && typeof savedY === 'number'
         ? screen.getDisplayNearestPoint({ x: savedX, y: savedY })
         : screen.getPrimaryDisplay()
     const workArea = targetDisplay.workArea
 
-    const preferredHeight = pref.windowBounds?.height ?? Math.min(780, Math.floor(workArea.height * 0.82))
+    const preferredHeight = isAppWindow
+      ? Math.min(700, Math.floor(workArea.height * 0.76))
+      : pref.windowBounds?.height ?? Math.min(780, Math.floor(workArea.height * 0.82))
     const toolbarDocked = true
     const initialSize = computeWindowSizeForVideo(videoW, videoH, preferredHeight, toolbarDocked, workArea)
 
@@ -211,6 +249,9 @@ export class WindowManager {
       x = Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - initialSize.width))
       y = Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - initialSize.height))
     }
+
+    const baseTitle = formatMirrorTitle(device, pref.alias)
+    const winTitle = isAppWindow && session.appName ? `${session.appName} · ${baseTitle}` : baseTitle
 
     const win = new BrowserWindow({
       width: initialSize.width,
@@ -223,7 +264,7 @@ export class WindowManager {
       maximizable: false,
       fullscreenable: false,
       alwaysOnTop: pref.alwaysOnTop,
-      title: formatMirrorTitle(device, pref.alias),
+      title: winTitle,
       backgroundColor: '#000000',
       show: false,
       webPreferences: {
@@ -248,7 +289,7 @@ export class WindowManager {
     }
 
     const doPersistBounds = (): void => {
-      if (win.isDestroyed()) return
+      if (win.isDestroyed() || isAppWindow) return
       const b = win.getContentBounds()
       const isPortrait = entry.videoHeight >= entry.videoWidth
       const prev = this.configStore.getDevicePref(entry.deviceKey).windowBounds
@@ -270,6 +311,11 @@ export class WindowManager {
       videoWidth: videoW,
       videoHeight: videoH,
       toolbarPinned: toolbarDocked,
+      isAppWindow,
+      appPackage: session.appPackage,
+      ghostMode: false,
+      ghostOpacity: pref.ghostOpacity ?? 0.65,
+      prevAlwaysOnTop: pref.alwaysOnTop,
       bootstrap,
       persistTimer: null,
       flushPersist: () => {
@@ -365,6 +411,7 @@ export class WindowManager {
         entry.persistTimer = null
       }
       this.mirrors.delete(entry.sessionId)
+      this.syncGhostGlobalShortcut()
       if (!this.callbacks.isAppQuitting()) {
         this.manuallyClosedAt.set(entry.serial, Date.now())
       }
@@ -468,8 +515,66 @@ export class WindowManager {
   setMirrorAlwaysOnTop(sessionId: string, alwaysOnTop: boolean): void {
     const entry = this.mirrors.get(sessionId)
     if (!entry || entry.window.isDestroyed()) return
-    entry.window.setAlwaysOnTop(alwaysOnTop)
+    entry.prevAlwaysOnTop = alwaysOnTop
+    entry.window.setAlwaysOnTop(entry.ghostMode ? true : alwaysOnTop)
     this.configStore.updateDevicePref(entry.deviceKey, { alwaysOnTop })
+  }
+
+  /**
+   * Ghost overlay mode: forces always-on-top, lowers window opacity, and enables OS click-through
+   * (`setIgnoreMouseEvents(true, { forward: true })`) with a global shortcut (Cmd/Ctrl+Shift+G or Alt+Shift+G) to restore.
+   */
+  setMirrorGhostMode(sessionId: string, enabled: boolean, opacity?: number): { enabled: boolean; opacity: number } {
+    const entry = this.mirrors.get(sessionId)
+    if (!entry || entry.window.isDestroyed()) {
+      return { enabled: false, opacity: 1 }
+    }
+    if (typeof opacity === 'number' && Number.isFinite(opacity)) {
+      entry.ghostOpacity = Math.max(0.25, Math.min(1, opacity))
+      this.configStore.updateDevicePref(entry.deviceKey, { ghostOpacity: entry.ghostOpacity })
+    }
+    entry.ghostMode = enabled
+    if (enabled) {
+      entry.window.setAlwaysOnTop(true, 'floating')
+      entry.window.setOpacity(entry.ghostOpacity)
+      entry.window.setIgnoreMouseEvents(true, { forward: true })
+    } else {
+      entry.window.setIgnoreMouseEvents(false)
+      entry.window.setOpacity(1)
+      entry.window.setAlwaysOnTop(entry.prevAlwaysOnTop)
+    }
+    this.syncGhostGlobalShortcut()
+    if (!entry.window.isDestroyed()) {
+      entry.window.webContents.send('mirror:ghost-changed', {
+        enabled: entry.ghostMode,
+        opacity: entry.ghostOpacity
+      })
+    }
+    return { enabled: entry.ghostMode, opacity: entry.ghostOpacity }
+  }
+
+  setMirrorGhostOpacity(sessionId: string, opacity: number): number {
+    const entry = this.mirrors.get(sessionId)
+    if (!entry || entry.window.isDestroyed()) return 1
+    const clamped = Math.max(0.25, Math.min(1, opacity))
+    entry.ghostOpacity = clamped
+    this.configStore.updateDevicePref(entry.deviceKey, { ghostOpacity: clamped })
+    if (entry.ghostMode) {
+      entry.window.setOpacity(clamped)
+    }
+    return clamped
+  }
+
+  cleanupGlobalShortcuts(): void {
+    if (this.ghostHotkeyRegistered) {
+      const accelerator = process.platform === 'darwin' ? 'CommandOrControl+Shift+G' : 'Alt+Shift+G'
+      try {
+        globalShortcut.unregister(accelerator)
+      } catch {
+        // ignore
+      }
+      this.ghostHotkeyRegistered = false
+    }
   }
 
   closeMirrorWindow(sessionId: string): void {

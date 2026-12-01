@@ -5,7 +5,10 @@ import {
   ClipboardCheck,
   ClipboardX,
   FolderDown,
+  Ghost,
+  Grid2X2,
   Home,
+  Images,
   Keyboard,
   Layers,
   Minus,
@@ -28,6 +31,8 @@ interface FloatingToolbarProps {
   screenOff: boolean
   clipboardSync: boolean
   inputMode: InputMode
+  ghostMode: boolean
+  ghostOpacity: number
   onBack: () => void
   onHome: () => void
   onRecents: () => void
@@ -41,6 +46,10 @@ interface FloatingToolbarProps {
   onToggleClipboardSync: () => void
   onToggleInputMode: () => void
   onOpenFiles: () => void
+  onOpenMedia: () => void
+  onOpenApps: () => void
+  onToggleGhostMode: () => void
+  onGhostOpacityChange: (v: number) => void
 }
 
 /**
@@ -55,6 +64,8 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   screenOff,
   clipboardSync,
   inputMode,
+  ghostMode,
+  ghostOpacity,
   onBack,
   onHome,
   onRecents,
@@ -67,11 +78,18 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   onRotate,
   onToggleClipboardSync,
   onToggleInputMode,
-  onOpenFiles
+  onOpenFiles,
+  onOpenMedia,
+  onOpenApps,
+  onToggleGhostMode,
+  onGhostOpacityChange
 }) => {
   const [volumePopoverPos, setVolumePopoverPos] = useState<{ top: number; right: number } | null>(null)
+  const [ghostPopoverPos, setGhostPopoverPos] = useState<{ top: number; right: number } | null>(null)
   const muteBtnRef = useRef<HTMLButtonElement | null>(null)
+  const ghostBtnRef = useRef<HTMLButtonElement | null>(null)
   const closePopoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const closeGhostTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const t = (key: I18nKey) => translate(locale, key)
 
   const clearCloseTimer = useCallback(() => {
@@ -81,10 +99,38 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     }
   }, [])
 
+  const clearGhostTimer = useCallback(() => {
+    if (closeGhostTimer.current) {
+      clearTimeout(closeGhostTimer.current)
+      closeGhostTimer.current = null
+    }
+  }, [])
+
   const closePopoverNow = useCallback(() => {
     clearCloseTimer()
+    clearGhostTimer()
     setVolumePopoverPos(null)
-  }, [clearCloseTimer])
+    setGhostPopoverPos(null)
+  }, [clearCloseTimer, clearGhostTimer])
+
+  const openGhostPopover = useCallback(() => {
+    if (!ghostBtnRef.current) return
+    clearGhostTimer()
+    setVolumePopoverPos(null)
+    const rect = ghostBtnRef.current.getBoundingClientRect()
+    setGhostPopoverPos({
+      top: Math.round(rect.top + rect.height / 2),
+      right: Math.round(window.innerWidth - rect.left)
+    })
+  }, [clearGhostTimer])
+
+  const scheduleCloseGhostPopover = useCallback(() => {
+    clearGhostTimer()
+    closeGhostTimer.current = setTimeout(() => {
+      closeGhostTimer.current = null
+      setGhostPopoverPos(null)
+    }, 180)
+  }, [clearGhostTimer])
 
   const openVolumePopover = useCallback(() => {
     if (!audioSupported || !muteBtnRef.current) return
@@ -113,8 +159,9 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   useEffect(() => {
     return () => {
       clearCloseTimer()
+      clearGhostTimer()
     }
-  }, [clearCloseTimer])
+  }, [clearCloseTimer, clearGhostTimer])
 
   // Restrained neutral monochrome chrome; highlight only non-default/warning/active modes.
   const btnClass = (tone: 'neutral' | 'accent' | 'warning' = 'neutral', disabled = false) =>
@@ -231,12 +278,45 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           </button>
           <button
             type="button"
+            aria-label={t('mirror.toolbar.media')}
+            title={t('mirror.toolbar.media')}
+            onClick={onOpenMedia}
+            className={btnClass()}
+          >
+            <Images className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             aria-label={t('mirror.toolbar.files')}
             title={t('mirror.toolbar.files')}
             onClick={onOpenFiles}
             className={btnClass()}
           >
             <FolderDown className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label={t('mirror.toolbar.apps')}
+            title={t('mirror.toolbar.apps')}
+            onClick={onOpenApps}
+            className={btnClass()}
+          >
+            <Grid2X2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            ref={ghostBtnRef}
+            type="button"
+            aria-label={t('mirror.toolbar.ghostMode')}
+            aria-pressed={ghostMode}
+            title={t('mirror.toolbar.ghostMode')}
+            onMouseEnter={openGhostPopover}
+            onMouseLeave={scheduleCloseGhostPopover}
+            onFocus={openGhostPopover}
+            onBlur={scheduleCloseGhostPopover}
+            onClick={onToggleGhostMode}
+            className={btnClass(ghostMode ? 'accent' : 'neutral')}
+          >
+            <Ghost className="h-4 w-4" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -314,6 +394,35 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
             />
             <span className="w-7 text-right tabular-nums text-[11px] text-slate-300">
               {Math.round((muted ? 0 : volume) * 100)}%
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Ghost mode opacity popover */}
+      {ghostPopoverPos && (
+        <div
+          style={{ top: ghostPopoverPos.top, right: ghostPopoverPos.right }}
+          onMouseEnter={clearGhostTimer}
+          onMouseLeave={scheduleCloseGhostPopover}
+          className="fixed z-50 -translate-y-1/2 pr-2"
+        >
+          <div className="flex items-center gap-2 rounded-xl border border-white/15 bg-[#101622]/95 px-3 py-2 shadow-2xl backdrop-blur-md">
+            <input
+              type="range"
+              min={0.25}
+              max={0.95}
+              step={0.05}
+              value={ghostOpacity}
+              aria-label={t('mirror.toolbar.ghostOpacity')}
+              aria-valuetext={`${Math.round(ghostOpacity * 100)}%`}
+              onFocus={clearGhostTimer}
+              onBlur={scheduleCloseGhostPopover}
+              onChange={(e) => onGhostOpacityChange(Number(e.target.value))}
+              className="h-1.5 w-20 cursor-pointer accent-blue-500"
+            />
+            <span className="w-7 text-right tabular-nums text-[11px] text-slate-300">
+              {Math.round(ghostOpacity * 100)}%
             </span>
           </div>
         </div>

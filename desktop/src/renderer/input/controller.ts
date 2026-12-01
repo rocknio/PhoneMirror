@@ -42,6 +42,9 @@ export class MirrorInputController {
   private readonly pinch: PinchGestureController
   private leftDown = false
   private lastPointerPt: { x: number; y: number; sw: number; sh: number } | null = null
+  private lastTouchMoveTs = 0
+  private lastTouchMoveX = -1
+  private lastTouchMoveY = -1
   private isComposing = false
   private lastCompositionEndTs = 0
   private suppressedNonAsciiCodes = new Set<string>()
@@ -98,6 +101,9 @@ export class MirrorInputController {
       return
     }
     this.leftDown = true
+    this.lastTouchMoveTs = performance.now()
+    this.lastTouchMoveX = pt.x
+    this.lastTouchMoveY = pt.y
     this.opts.sendFrame(encodeTouchEvent(ACTION_DOWN, MOUSE_POINTER_ID, pt.x, pt.y, pt.sw, pt.sh, 65535, 1))
   }
 
@@ -111,6 +117,13 @@ export class MirrorInputController {
       this.pinch.moveAltDrag(pt.x, pt.y, pt.sw, pt.sh)
       return
     }
+    // Coalesce high-polling-rate mouse moves (~125–1000Hz) to <=120Hz and drop duplicate pixels so Wi-Fi ADB uplink isn't flooded.
+    const now = performance.now()
+    if (pt.x === this.lastTouchMoveX && pt.y === this.lastTouchMoveY) return
+    if (now - this.lastTouchMoveTs < 8) return
+    this.lastTouchMoveTs = now
+    this.lastTouchMoveX = pt.x
+    this.lastTouchMoveY = pt.y
     this.opts.sendFrame(encodeTouchEvent(ACTION_MOVE, MOUSE_POINTER_ID, pt.x, pt.y, pt.sw, pt.sh, 65535, 1))
   }
 

@@ -14,10 +14,12 @@
     "package:win": "electron-vite build && electron-builder --win"
   },
   "dependencies": {
+    "qrcode": "^1.5.4",
     "ws": "^8.18.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.0.1",
     "@types/react-dom": "^19.0.2",
     "@types/ws": "^8.5.13",

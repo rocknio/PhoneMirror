@@ -29,13 +29,16 @@ type LaunchOptions struct {
 	JarPath        string
 	ServerVersion  string
 	VideoCodec     string // "h264" or "h265"
+	VideoEncoder   string // optional explicit Android MediaCodec encoder name
 	MaxSize        int
 	MaxFps         int
 	VideoBitRate   int
 	AudioEnabled   bool
+	AudioDup       bool // Android 13+: audio_source=playback + audio_dup=true (play on both phone & PC)
 	StayAwake      bool
 	DisplayID      int
-	NewDisplaySpec string // reserved for v2 virtual display
+	NewDisplaySpec string // e.g. "1080x1920/320" or "" (virtual display)
+	StartApp       string // e.g. "+com.tencent.mm" (launch app on mirror / virtual display)
 }
 
 // RunningServer encapsulates the live sockets for one scrcpy-server invocation.
@@ -102,6 +105,7 @@ func BuildServerCommand(opts LaunchOptions, scid string) string {
 		"tunnel_forward=true",
 		"video=true",
 		fmt.Sprintf("video_codec=%s", codec),
+		"video_codec_options=i-frame-interval=2,latency=0",
 		fmt.Sprintf("max_size=%d", opts.MaxSize),
 		fmt.Sprintf("max_fps=%d", opts.MaxFps),
 		fmt.Sprintf("video_bit_rate=%d", opts.VideoBitRate),
@@ -117,11 +121,21 @@ func BuildServerCommand(opts LaunchOptions, scid string) string {
 		"send_frame_meta=true",
 		"raw_stream=false",
 	}
+	if strings.TrimSpace(opts.VideoEncoder) != "" {
+		args = append(args, fmt.Sprintf("video_encoder=%s", strings.TrimSpace(opts.VideoEncoder)))
+	}
+	if opts.AudioEnabled && opts.AudioDup {
+		// Android 13+ (API 33+): duplicate audio playback so both phone and PC play simultaneously.
+		args = append(args, "audio_source=playback", "audio_dup=true")
+	}
 	if opts.DisplayID > 0 {
 		args = append(args, fmt.Sprintf("display_id=%d", opts.DisplayID))
 	}
 	if strings.TrimSpace(opts.NewDisplaySpec) != "" {
-		args = append(args, fmt.Sprintf("new_display=%s", opts.NewDisplaySpec))
+		args = append(args, fmt.Sprintf("new_display=%s", strings.TrimSpace(opts.NewDisplaySpec)))
+	}
+	if strings.TrimSpace(opts.StartApp) != "" {
+		args = append(args, fmt.Sprintf("start_app=%s", adb.POSIXQuote(strings.TrimSpace(opts.StartApp))))
 	}
 	return strings.Join(args, " ")
 }

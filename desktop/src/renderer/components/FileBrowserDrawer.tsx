@@ -9,9 +9,11 @@ import {
   File as FileIcon,
   Folder,
   FolderOpen,
+  FolderPlus,
   Loader2,
   RefreshCw,
   Search,
+  Trash2,
   Upload,
   X
 } from 'lucide-react'
@@ -82,6 +84,9 @@ export const FileBrowserDrawer: React.FC<FileBrowserDrawerProps> = ({
   const [busyAction, setBusyAction] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pendingUploadTaskId, setPendingUploadTaskId] = useState<string | null>(null)
+  const [creatingFolder, setCreatingFolder] = useState(false)
+  const [newFolderName, setNewFolderName] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
 
   const idPrefix = useId()
   const dialogRef = useAccessibleDialog(open, onClose)
@@ -97,6 +102,7 @@ export const FileBrowserDrawer: React.FC<FileBrowserDrawerProps> = ({
         setCurrentPath(res.path)
         setEntries(res.entries)
         setSelected(new Set())
+        setConfirmDelete(false)
       } catch (err) {
         setError(formatFriendlyError((err as Error).message, locale))
       } finally {
@@ -110,6 +116,9 @@ export const FileBrowserDrawer: React.FC<FileBrowserDrawerProps> = ({
   useEffect(() => {
     if (open && serial) {
       setSearchQuery('')
+      setCreatingFolder(false)
+      setNewFolderName('')
+      setConfirmDelete(false)
       void loadDir('/sdcard/Download')
     }
   }, [open, serial, loadDir])
@@ -187,6 +196,44 @@ export const FileBrowserDrawer: React.FC<FileBrowserDrawerProps> = ({
         onTaskStarted?.(res.task)
         setSelected(new Set())
       }
+    } catch (err) {
+      setError(formatFriendlyError((err as Error).message, locale))
+    } finally {
+      setBusyAction(false)
+    }
+  }
+
+  const handleCreateFolder = async () => {
+    const cleanName = newFolderName.trim().replace(/[\\/]/g, '')
+    if (!cleanName) return
+    setBusyAction(true)
+    setError(null)
+    try {
+      const target = currentPath === '/' ? `/${cleanName}` : `${currentPath.replace(/\/+$/, '')}/${cleanName}`
+      await window.phoneMirror.makeDeviceDir(serial, target)
+      setNewFolderName('')
+      setCreatingFolder(false)
+      await loadDir(currentPath)
+    } catch (err) {
+      setError(formatFriendlyError((err as Error).message, locale))
+    } finally {
+      setBusyAction(false)
+    }
+  }
+
+  const handleDeleteSelected = async () => {
+    const targets = Array.from(selected)
+    if (targets.length === 0) return
+    if (!confirmDelete) {
+      setConfirmDelete(true)
+      return
+    }
+    setBusyAction(true)
+    setError(null)
+    try {
+      await window.phoneMirror.deleteDeviceFiles(serial, targets)
+      setConfirmDelete(false)
+      await loadDir(currentPath)
     } catch (err) {
       setError(formatFriendlyError((err as Error).message, locale))
     } finally {
@@ -317,6 +364,23 @@ export const FileBrowserDrawer: React.FC<FileBrowserDrawerProps> = ({
           <button
             type="button"
             disabled={busyAction}
+            aria-label={t('files.newFolder')}
+            title={t('files.newFolder')}
+            onClick={() => {
+              setCreatingFolder((v) => !v)
+              setNewFolderName('')
+            }}
+            className={`pm-focus-ring rounded-lg border p-1.5 disabled:opacity-40 ${
+              creatingFolder
+                ? 'border-pm-accent bg-pm-accent/15 text-pm-accent'
+                : 'border-pm-border text-pm-text-secondary hover:bg-pm-muted'
+            }`}
+          >
+            <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={busyAction}
             aria-label={t('files.upload')}
             title={t('files.upload')}
             onClick={() => void handleUploadHere()}
@@ -325,6 +389,43 @@ export const FileBrowserDrawer: React.FC<FileBrowserDrawerProps> = ({
             <Upload className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
+
+        {/* Inline new folder creator */}
+        {creatingFolder && (
+          <div className="flex items-center gap-2 border-b border-pm-border bg-pm-bg/60 px-4 py-2">
+            <input
+              autoFocus
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleCreateFolder()
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  setCreatingFolder(false)
+                }
+              }}
+              placeholder={t('files.newFolderPlaceholder')}
+              aria-label={t('files.newFolder')}
+              className="pm-focus-ring flex-1 rounded-lg border border-pm-border bg-pm-surface px-2.5 py-1 text-xs text-pm-text placeholder:text-pm-text-muted/75"
+            />
+            <button
+              type="button"
+              disabled={!newFolderName.trim() || busyAction}
+              onClick={() => void handleCreateFolder()}
+              className="pm-focus-ring rounded-lg bg-pm-accent px-2.5 py-1 text-xs font-medium text-white hover:bg-pm-accent-hover disabled:opacity-45"
+            >
+              {t('files.create')}
+            </button>
+            <button
+              type="button"
+              aria-label={t('wireless.cancel')}
+              onClick={() => setCreatingFolder(false)}
+              className="pm-focus-ring rounded-lg p-1 text-pm-text-muted hover:bg-pm-muted"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
         {/* Search filter + hidden files toggle */}
         <div className="flex items-center gap-2 border-b border-pm-border px-4 py-2">
@@ -452,12 +553,15 @@ export const FileBrowserDrawer: React.FC<FileBrowserDrawerProps> = ({
         </div>
 
         {/* Footer action bar */}
-        <div className="flex items-center justify-between border-t border-pm-border px-4 py-2.5 text-xs">
+        <div className="flex items-center justify-between gap-2 border-t border-pm-border px-4 py-2.5 text-xs">
           <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={visibleEntries.length === 0}
-              onClick={toggleSelectAll}
+              onClick={() => {
+                setConfirmDelete(false)
+                toggleSelectAll()
+              }}
               className="pm-focus-ring rounded-lg border border-pm-border px-2.5 py-1 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted disabled:opacity-40"
             >
               {allVisibleSelected ? t('files.clearSelection') : t('files.selectAll')}
@@ -469,16 +573,35 @@ export const FileBrowserDrawer: React.FC<FileBrowserDrawerProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={selected.size === 0 || busyAction}
-            onClick={() => void handlePullPaths(Array.from(selected))}
-            className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg bg-pm-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-pm-accent-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            {t('files.downloadSelected')}
-            {selected.size > 0 ? <span className="tabular-nums">({selected.size})</span> : null}
-          </button>
+          <div className="flex items-center gap-1.5">
+            {selected.size > 0 && (
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleDeleteSelected()}
+                onBlur={() => setConfirmDelete(false)}
+                className={`pm-focus-ring inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition active:scale-[0.98] disabled:opacity-45 ${
+                  confirmDelete
+                    ? 'border-rose-500 bg-rose-600 text-white hover:bg-rose-700'
+                    : 'border-pm-border text-rose-600 hover:bg-rose-500/10 dark:text-rose-400'
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {confirmDelete ? t('files.deleteConfirm') : t('files.deleteSelected')}
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={selected.size === 0 || busyAction}
+              onClick={() => void handlePullPaths(Array.from(selected))}
+              className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg bg-pm-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-pm-accent-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('files.downloadSelected')}
+              {selected.size > 0 ? <span className="tabular-nums">({selected.size})</span> : null}
+            </button>
+          </div>
         </div>
       </div>
     </div>

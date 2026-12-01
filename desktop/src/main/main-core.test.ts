@@ -4,10 +4,11 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { ClipboardBridge, sha256Hex } from './clipboard-bridge'
-import { ConfigStore } from './config-store'
+import { ConfigStore, sanitizeDevicePreference } from './config-store'
 import { safelyCloseWebSocket } from './core-client'
 import { writeUniqueScreenshotFile } from './screenshot-file'
 import { isTrustedAppUrl, PRODUCTION_CSP, withSingleCSPHeader } from './security'
+import { compareSemver } from './updater'
 
 describe('ClipboardBridge anti-loop, pre-existing first paste & pause isolation', () => {
   it('writes genuine device clipboard to host, pushes pre-existing host clipboard on first Cmd+V, and respects pause (R1DM-008)', async () => {
@@ -151,5 +152,23 @@ describe('security URL allowlist & CSP header deduplication (R2DM-002 / R2DM-003
     expect(PRODUCTION_CSP).toContain('ws://127.0.0.1:*')
     expect(PRODUCTION_CSP).toContain('data:')
     expect(PRODUCTION_CSP).toContain('blob:')
+  })
+
+  it('sanitizes v0.2 device preferences (audioRoute, customQuality, ghostOpacity) and compares semver cleanly', () => {
+    const p = sanitizeDevicePreference({
+      preset: 'custom',
+      audioRoute: 'both',
+      ghostOpacity: 0.1,
+      customQuality: { maxSize: 1600, maxFps: 90, videoBitRate: 12_000_000 }
+    })
+    expect(p.preset).toBe('custom')
+    expect(p.audioRoute).toBe('both')
+    expect(p.audioEnabled).toBe(true)
+    expect(p.ghostOpacity).toBe(0.25) // clamped to minimum
+    expect(p.customQuality).toEqual({ maxSize: 1600, maxFps: 90, videoBitRate: 12_000_000 })
+
+    expect(compareSemver('0.2.0', '0.1.0')).toBeGreaterThan(0)
+    expect(compareSemver('v0.1.0', '0.1.0')).toBe(0)
+    expect(compareSemver('0.1.0', '0.1.1')).toBeLessThan(0)
   })
 })

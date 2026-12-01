@@ -36,6 +36,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ locale, open, on
       rows: [
         { labelKey: 'help.item.copyPaste', descKey: 'help.item.copyPasteDesc' },
         { labelKey: 'help.item.screenshot', descKey: 'help.item.screenshotDesc' },
+        { labelKey: 'help.item.ghost', descKey: 'help.item.ghostDesc' },
         { labelKey: 'help.item.dashboardRefresh', descKey: 'help.item.dashboardRefreshDesc' }
       ]
     },

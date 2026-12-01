@@ -2,16 +2,21 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { HelpCircle, Radio, RefreshCw, Settings, Smartphone, Wifi, X } from 'lucide-react'
 import type {
   AppConfig,
+  AudioRoute,
+  CustomQualityConfig,
   DaemonStatus,
   Device,
   GeneralConfig,
+  InstalledApp,
   MdnsDevice,
   PresetId,
   TransferTask
 } from '../../shared/types'
 import { formatDeviceDisplayName } from '../../shared/device-display'
+import { AppLauncherDrawer } from '../components/AppLauncherDrawer'
 import { DeviceCard } from '../components/DeviceCard'
 import { FileBrowserDrawer } from '../components/FileBrowserDrawer'
+import { MediaGalleryModal } from '../components/MediaGalleryModal'
 import { RomPermissionGuide } from '../components/RomPermissionGuide'
 import { SettingsDrawer } from '../components/SettingsDrawer'
 import { ShortcutsModal } from '../components/ShortcutsModal'
@@ -47,6 +52,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [helpOpen, setHelpOpen] = useState(false)
   const [unauthGuideOpen, setUnauthGuideOpen] = useState(false)
   const [fileBrowserDevice, setFileBrowserDevice] = useState<Device | null>(null)
+  const [appLauncherDevice, setAppLauncherDevice] = useState<Device | null>(null)
+  const [mediaGalleryDevice, setMediaGalleryDevice] = useState<Device | null>(null)
   const [tasks, setTasks] = useState<TransferTask[]>([])
 
   const hevcPromiseRef = useRef<Promise<boolean> | null>(null)
@@ -161,7 +168,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = platform === 'darwin' ? e.metaKey : e.ctrlKey
       const anyOverlay =
-        pairModalOpen || settingsOpen || helpOpen || unauthGuideOpen || Boolean(fileBrowserDevice)
+        pairModalOpen ||
+        settingsOpen ||
+        helpOpen ||
+        unauthGuideOpen ||
+        Boolean(fileBrowserDevice) ||
+        Boolean(appLauncherDevice) ||
+        Boolean(mediaGalleryDevice)
       if (anyOverlay) return
 
       const tag = (e.target as HTMLElement | null)?.tagName
@@ -180,7 +193,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [platform, pairModalOpen, settingsOpen, helpOpen, unauthGuideOpen, fileBrowserDevice, refresh])
+  }, [platform, pairModalOpen, settingsOpen, helpOpen, unauthGuideOpen, fileBrowserDevice, appLauncherDevice, mediaGalleryDevice, refresh])
 
   const handleUpdateGeneral = async (patch: Partial<GeneralConfig>) => {
     await onUpdateGeneral(patch)
@@ -193,7 +206,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
     config.devices[deviceKey] ?? {
       alias: '',
       preset: 'balanced' as PresetId,
+      customQuality: { maxSize: 1920, maxFps: 60, videoBitRate: 8_000_000 },
       audioEnabled: true,
+      audioRoute: 'pc' as AudioRoute,
       volume: 1,
       muted: false,
       screenOffOnMirror: false,
@@ -201,7 +216,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
       clipboardSync: true,
       inputMode: 'hybrid' as const,
       alwaysOnTop: false,
-      toolbarPinned: false
+      toolbarPinned: true,
+      ghostOpacity: 0.65
     }
 
   const handleMirror = async (device: Device) => {
@@ -263,8 +279,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
     await window.phoneMirror.updateDevicePref(deviceKey, { preset })
   }
 
+  const handleCustomQualityChange = async (deviceKey: string, customQuality: CustomQualityConfig) => {
+    await window.phoneMirror.updateDevicePref(deviceKey, { customQuality })
+  }
+
+  const handleAudioRouteChange = async (deviceKey: string, audioRoute: AudioRoute) => {
+    await window.phoneMirror.updateDevicePref(deviceKey, {
+      audioRoute,
+      audioEnabled: audioRoute !== 'device'
+    })
+  }
+
   const handleAliasChange = async (deviceKey: string, alias: string) => {
     await window.phoneMirror.updateDevicePref(deviceKey, { alias })
+  }
+
+  const handleLaunchApp = async (device: Device, app: InstalledApp) => {
+    const hevcSupported = await (hevcPromiseRef.current ?? detectHevcHardwareSupport())
+    await window.phoneMirror.openAppWindow(device.serial, app.package, app.name, hevcSupported)
   }
 
   const adbSourceTooltip = (): string => {
@@ -416,10 +448,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     pref={getDevicePref(dev.deviceKey)}
                     busy={busyKeys.has(dev.serial)}
                     onMirror={handleMirror}
+                    onOpenMedia={(d) => setMediaGalleryDevice(d)}
+                    onOpenApps={(d) => setAppLauncherDevice(d)}
                     onOpenFiles={(d) => setFileBrowserDevice(d)}
                     onSwitchWifi={handleSwitchWifi}
                     onDisconnectWifi={handleDisconnectWifi}
                     onPresetChange={handlePresetChange}
+                    onCustomQualityChange={handleCustomQualityChange}
+                    onAudioRouteChange={handleAudioRouteChange}
                     onAliasChange={handleAliasChange}
                     onShowUnauthorizedGuide={() => setUnauthGuideOpen(true)}
                   />
@@ -517,6 +553,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           await window.phoneMirror.connectWireless(addr)
           await refresh()
         }}
+        onQRPaired={() => void refresh()}
       />
 
       <SettingsDrawer
@@ -536,6 +573,42 @@ export const Dashboard: React.FC<DashboardProps> = ({
           onClose={() => setUnauthGuideOpen(false)}
         />
       )}
+
+      <MediaGalleryModal
+        locale={locale}
+        open={Boolean(mediaGalleryDevice)}
+        serial={mediaGalleryDevice?.serial ?? ''}
+        deviceTitle={
+          mediaGalleryDevice
+            ? formatDeviceDisplayName(
+                mediaGalleryDevice,
+                getDevicePref(mediaGalleryDevice.deviceKey).alias
+              )
+            : ''
+        }
+        onClose={() => setMediaGalleryDevice(null)}
+        onTaskStarted={upsertTask}
+      />
+
+      <AppLauncherDrawer
+        locale={locale}
+        open={Boolean(appLauncherDevice)}
+        serial={appLauncherDevice?.serial ?? ''}
+        deviceTitle={
+          appLauncherDevice
+            ? formatDeviceDisplayName(
+                appLauncherDevice,
+                getDevicePref(appLauncherDevice.deviceKey).alias
+              )
+            : ''
+        }
+        onClose={() => setAppLauncherDevice(null)}
+        onLaunchApp={async (app) => {
+          if (appLauncherDevice) {
+            await handleLaunchApp(appLauncherDevice, app)
+          }
+        }}
+      />
 
       <FileBrowserDrawer
         locale={locale}

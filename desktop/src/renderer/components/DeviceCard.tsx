@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Check,
   FolderOpen,
+  Grid2X2,
+  Images,
   Loader2,
   MonitorPlay,
   Pencil,
@@ -13,8 +15,8 @@ import {
   X
 } from 'lucide-react'
 import { formatDeviceDisplayName, getDeviceBrand } from '../../shared/device-display'
-import { PRESET_ORDER } from '../../shared/presets'
-import type { Device, DevicePreference, PresetId } from '../../shared/types'
+import { DEFAULT_CUSTOM_QUALITY, PRESET_ORDER } from '../../shared/presets'
+import type { AudioRoute, CustomQualityConfig, Device, DevicePreference, PresetId } from '../../shared/types'
 import type { I18nKey, LocaleCode } from '../i18n'
 import { translate } from '../i18n'
 
@@ -24,13 +26,19 @@ interface DeviceCardProps {
   pref: DevicePreference
   busy: boolean
   onMirror: (device: Device) => void
+  onOpenMedia: (device: Device) => void
+  onOpenApps: (device: Device) => void
   onOpenFiles: (device: Device) => void
   onSwitchWifi: (device: Device) => void
   onDisconnectWifi: (device: Device) => void
   onPresetChange: (deviceKey: string, preset: PresetId) => void
+  onCustomQualityChange: (deviceKey: string, custom: CustomQualityConfig) => void
+  onAudioRouteChange: (deviceKey: string, route: AudioRoute) => void
   onAliasChange: (deviceKey: string, alias: string) => void
   onShowUnauthorizedGuide: () => void
 }
+
+const AUDIO_ROUTES: AudioRoute[] = ['pc', 'device', 'both']
 
 export const DeviceCard: React.FC<DeviceCardProps> = ({
   locale,
@@ -38,10 +46,14 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
   pref,
   busy,
   onMirror,
+  onOpenMedia,
+  onOpenApps,
   onOpenFiles,
   onSwitchWifi,
   onDisconnectWifi,
   onPresetChange,
+  onCustomQualityChange,
+  onAudioRouteChange,
   onAliasChange,
   onShowUnauthorizedGuide
 }) => {
@@ -72,6 +84,9 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
   const isWifi = device.connectionType === 'wifi'
   const displayName = formatDeviceDisplayName(device, pref.alias)
   const brandLabel = getDeviceBrand(device)
+  const customQ: CustomQualityConfig = pref.customQuality ?? DEFAULT_CUSTOM_QUALITY
+  const activeRoute: AudioRoute = pref.audioRoute ?? (pref.audioEnabled ? 'pc' : 'device')
+  const supportsAudioBoth = device.audioSupported && (device.sdkInt === undefined || device.sdkInt === 0 || device.sdkInt >= 33)
 
   const saveAlias = () => {
     setEditingAlias(false)
@@ -190,7 +205,6 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
               </span>
             </div>
 
-            {/* Single compact non-redundant spec row (brand + hardware serial + OS + resolution) */}
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-pm-text-muted">
               {brandLabel && (
                 <span className="font-medium text-pm-text-secondary">
@@ -226,7 +240,7 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
         </div>
 
         {/* Action cluster */}
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
           {isUnauth ? (
             <button
               type="button"
@@ -237,6 +251,28 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
             </button>
           ) : (
             <>
+              {isReady && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onOpenMedia(device)}
+                  className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-pm-border px-2.5 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text active:scale-[0.98] disabled:opacity-50"
+                >
+                  <Images className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t('devices.media')}
+                </button>
+              )}
+              {isReady && device.supported && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onOpenApps(device)}
+                  className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-pm-border px-2.5 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text active:scale-[0.98] disabled:opacity-50"
+                >
+                  <Grid2X2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t('devices.apps')}
+                </button>
+              )}
               {isReady && (
                 <button
                   type="button"
@@ -292,36 +328,140 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
         </div>
       </div>
 
-      {/* Compact 3-segment quality selector (replaces wide native select bar) */}
+      {/* Quality preset + Audio route segmented controls */}
       {isReady && device.supported && (
-        <div className="mt-3 flex items-center justify-between gap-3 border-t border-pm-border pt-2.5">
-          <span className="text-xs text-pm-text-muted">{t('devices.preset')}</span>
-          <div
-            role="radiogroup"
-            aria-label={t('devices.preset')}
-            className="inline-flex items-center gap-0.5 rounded-lg bg-pm-muted p-0.5"
-          >
-            {PRESET_ORDER.map((pid) => {
-              const active = pref.preset === pid
-              return (
-                <button
-                  key={pid}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  title={t(`preset.${pid}` as I18nKey)}
-                  onClick={() => onPresetChange(device.deviceKey, pid)}
-                  className={`pm-focus-ring rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                    active
-                      ? 'bg-pm-surface text-pm-text shadow-sm'
-                      : 'text-pm-text-secondary hover:text-pm-text'
-                  }`}
+        <div className="mt-3 space-y-2.5 border-t border-pm-border pt-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-pm-text-muted">{t('devices.preset')}</span>
+              <div
+                role="radiogroup"
+                aria-label={t('devices.preset')}
+                className="inline-flex items-center gap-0.5 rounded-lg bg-pm-muted p-0.5"
+              >
+                {PRESET_ORDER.map((pid) => {
+                  const active = pref.preset === pid
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      title={t(`preset.${pid}` as I18nKey)}
+                      onClick={() => onPresetChange(device.deviceKey, pid)}
+                      className={`pm-focus-ring rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                        active
+                          ? 'bg-pm-surface text-pm-text shadow-sm'
+                          : 'text-pm-text-secondary hover:text-pm-text'
+                      }`}
+                    >
+                      {t(`preset.short.${pid}` as I18nKey)}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            {device.audioSupported && (
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-pm-text-muted">{t('devices.audioRoute')}</span>
+                <div
+                  role="radiogroup"
+                  aria-label={t('devices.audioRoute')}
+                  className="inline-flex items-center gap-0.5 rounded-lg bg-pm-muted p-0.5"
                 >
-                  {t(`preset.short.${pid}` as I18nKey)}
-                </button>
-              )
-            })}
+                  {AUDIO_ROUTES.map((route) => {
+                    const active = activeRoute === route
+                    const disabled = route === 'both' && !supportsAudioBoth
+                    return (
+                      <button
+                        key={route}
+                        type="button"
+                        role="radio"
+                        disabled={disabled}
+                        aria-checked={active}
+                        title={disabled ? t('devices.audioRouteBothHint') : t(`devices.audioRoute.${route}` as I18nKey)}
+                        onClick={() => onAudioRouteChange(device.deviceKey, route)}
+                        className={`pm-focus-ring rounded-md px-2 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                          active
+                            ? 'bg-pm-surface text-pm-text shadow-sm'
+                            : 'text-pm-text-secondary hover:text-pm-text'
+                        }`}
+                      >
+                        {t(`devices.audioRoute.${route}` as I18nKey)}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
           </div>
+
+          {/* Inline Custom Quality parameter bar when Custom preset is selected */}
+          {pref.preset === 'custom' && (
+            <div className="grid grid-cols-3 gap-2 rounded-lg border border-pm-border bg-pm-bg/50 px-3 py-2 text-xs">
+              <label className="flex items-center justify-between gap-1.5 text-pm-text-muted">
+                <span>{t('devices.custom.resolution')}</span>
+                <select
+                  value={customQ.maxSize}
+                  onChange={(e) =>
+                    onCustomQualityChange(device.deviceKey, {
+                      ...customQ,
+                      maxSize: Number(e.target.value)
+                    })
+                  }
+                  className="pm-focus-ring rounded border border-pm-border bg-pm-surface px-1.5 py-0.5 text-xs text-pm-text"
+                >
+                  <option value={1280}>1280p</option>
+                  <option value={1600}>1600p</option>
+                  <option value={1920}>1920p</option>
+                  <option value={2560}>2560p</option>
+                  <option value={0}>{t('devices.custom.native')}</option>
+                </select>
+              </label>
+
+              <label className="flex items-center justify-between gap-1.5 text-pm-text-muted">
+                <span>{t('devices.custom.fps')}</span>
+                <select
+                  value={customQ.maxFps}
+                  onChange={(e) =>
+                    onCustomQualityChange(device.deviceKey, {
+                      ...customQ,
+                      maxFps: Number(e.target.value)
+                    })
+                  }
+                  className="pm-focus-ring rounded border border-pm-border bg-pm-surface px-1.5 py-0.5 tabular-nums text-xs text-pm-text"
+                >
+                  <option value={30}>30</option>
+                  <option value={60}>60</option>
+                  <option value={90}>90</option>
+                  <option value={120}>120</option>
+                </select>
+              </label>
+
+              <label className="flex items-center justify-between gap-1.5 text-pm-text-muted">
+                <span>{t('devices.custom.bitrate')}</span>
+                <select
+                  value={customQ.videoBitRate}
+                  onChange={(e) =>
+                    onCustomQualityChange(device.deviceKey, {
+                      ...customQ,
+                      videoBitRate: Number(e.target.value)
+                    })
+                  }
+                  className="pm-focus-ring rounded border border-pm-border bg-pm-surface px-1.5 py-0.5 tabular-nums text-xs text-pm-text"
+                >
+                  <option value={2_000_000}>2 Mbps</option>
+                  <option value={4_000_000}>4 Mbps</option>
+                  <option value={6_000_000}>6 Mbps</option>
+                  <option value={8_000_000}>8 Mbps</option>
+                  <option value={12_000_000}>12 Mbps</option>
+                  <option value={16_000_000}>16 Mbps</option>
+                  <option value={24_000_000}>24 Mbps</option>
+                </select>
+              </label>
+            </div>
+          )}
         </div>
       )}
     </div>

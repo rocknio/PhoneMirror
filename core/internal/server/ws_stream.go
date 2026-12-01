@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net"
 	"net/http"
 	"time"
 
@@ -24,6 +25,9 @@ func (s *AppServer) handleSessionStreamWS(w http.ResponseWriter, r *http.Request
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
+	}
+	if tc, ok := conn.UnderlyingConn().(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
 	}
 	defer conn.Close()
 
