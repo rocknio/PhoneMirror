@@ -21,20 +21,23 @@ import {
 import type {
   AppConfig,
   InputMode,
+  InstalledApp,
   MirrorBootstrap,
   ScreenshotResult,
   SessionState,
   TransferTask
 } from '../../shared/types'
+import { AppLauncherDrawer } from '../components/AppLauncherDrawer'
 import { FileBrowserDrawer } from '../components/FileBrowserDrawer'
 import { FloatingToolbar } from '../components/FloatingToolbar'
+import { MediaGalleryModal } from '../components/MediaGalleryModal'
 import { RomPermissionGuide } from '../components/RomPermissionGuide'
 import { TransferToast } from '../components/TransferToast'
 import type { I18nKey, LocaleCode } from '../i18n'
 import { translate } from '../i18n'
 import { MirrorInputController } from '../input/controller'
 import { OpusAudioPlayer } from '../media/audio-player'
-import { VideoPipeline } from '../media/video-decoder'
+import { detectHevcHardwareSupport, VideoPipeline } from '../media/video-decoder'
 
 interface MirrorWindowProps {
   sessionId: string
@@ -63,6 +66,10 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
   const [screenshotNotice, setScreenshotNotice] = useState<ScreenshotResult | null>(null)
   const [romGuideVendor, setRomGuideVendor] = useState<string | null>(null)
   const [fileBrowserOpen, setFileBrowserOpen] = useState(false)
+  const [mediaGalleryOpen, setMediaGalleryOpen] = useState(false)
+  const [appLauncherOpen, setAppLauncherOpen] = useState(false)
+  const [ghostMode, setGhostMode] = useState(false)
+  const [ghostOpacity, setGhostOpacity] = useState(0.65)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const imeProxyRef = useRef<HTMLTextAreaElement | null>(null)
@@ -86,17 +93,21 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
   const overlayOpenRef = useRef(false)
 
   useEffect(() => {
-    overlayOpenRef.current = fileBrowserOpen || Boolean(romGuideVendor)
+    overlayOpenRef.current =
+      fileBrowserOpen || mediaGalleryOpen || appLauncherOpen || Boolean(romGuideVendor)
     if (overlayOpenRef.current) {
       inputRef.current?.releaseAll()
     }
-  }, [fileBrowserOpen, romGuideVendor])
+  }, [fileBrowserOpen, mediaGalleryOpen, appLauncherOpen, romGuideVendor])
 
   const t = (key: I18nKey) => translate(locale, key)
 
   // Always read live alias/preferences from reactive config prop (R2DR-004).
   const liveDevicePref = bootstrap ? config.devices[bootstrap.device.deviceKey] ?? bootstrap.devicePref : null
-  const deviceTitle = formatMirrorTitle(bootstrap?.device, liveDevicePref?.alias)
+  const baseDeviceTitle = formatMirrorTitle(bootstrap?.device, liveDevicePref?.alias)
+  const deviceTitle = bootstrap?.session.appName
+    ? `${bootstrap.session.appName} · ${baseDeviceTitle}`
+    : baseDeviceTitle
   const deviceBrand = getDeviceBrand(bootstrap?.device)
   const deviceModel = getDeviceModelText(bootstrap?.device)
   const deviceFullInfo = [
@@ -193,9 +204,17 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
       setAlwaysOnTop(boot.devicePref.alwaysOnTop)
       setClipboardSync(boot.devicePref.clipboardSync)
       setInputMode(boot.devicePref.inputMode)
+      setGhostOpacity(boot.devicePref.ghostOpacity ?? 0.65)
       inputModeRef.current = boot.devicePref.inputMode
     })
   }, [sessionId])
+
+  useEffect(() => {
+    return window.phoneMirror.onMirrorGhostChanged(({ enabled, opacity }) => {
+      setGhostMode(enabled)
+      setGhostOpacity(opacity)
+    })
+  }, [])
 
   useEffect(() => {
     audioStateRef.current = {
@@ -647,6 +666,25 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
     await window.phoneMirror.setAlwaysOnTop(activeSessionIdRef.current, next)
   }
 
+  const toggleGhostMode = async () => {
+    if (!bootstrap) return
+    const next = !ghostMode
+    const res = await window.phoneMirror.setGhostMode(activeSessionIdRef.current, next, ghostOpacity)
+    setGhostMode(res.enabled)
+    setGhostOpacity(res.opacity)
+  }
+
+  const handleGhostOpacityChange = (val: number) => {
+    setGhostOpacity(val)
+    void window.phoneMirror.setGhostOpacity(activeSessionIdRef.current, val)
+  }
+
+  const handleLaunchApp = async (app: InstalledApp) => {
+    if (!bootstrap) return
+    const hevcSupported = await detectHevcHardwareSupport()
+    await window.phoneMirror.openAppWindow(bootstrap.serial, app.package, app.name, hevcSupported)
+  }
+
   const handleToggleMute = () => {
     if (!bootstrap) return
     if (muted || volume === 0) {
@@ -874,6 +912,8 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
           screenOff={screenOff}
           clipboardSync={clipboardSync}
           inputMode={inputMode}
+          ghostMode={ghostMode}
+          ghostOpacity={ghostOpacity}
           onBack={() => sendBinary(encodeActionCmd(ACTION_CMD_BACK))}
           onHome={() => sendBinary(encodeActionCmd(ACTION_CMD_HOME))}
           onRecents={() => sendBinary(encodeActionCmd(ACTION_CMD_APP_SWITCH))}
@@ -887,8 +927,24 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
           onToggleClipboardSync={() => void toggleClipboardSync()}
           onToggleInputMode={() => void toggleInputMode()}
           onOpenFiles={() => setFileBrowserOpen(true)}
+          onOpenMedia={() => setMediaGalleryOpen(true)}
+          onOpenApps={() => setAppLauncherOpen(true)}
+          onToggleGhostMode={() => void toggleGhostMode()}
+          onGhostOpacityChange={handleGhostOpacityChange}
         />
       </div>
+
+      {ghostMode && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-0 bottom-2 z-40 flex justify-center px-3"
+        >
+          <span className="rounded-full border border-blue-400/40 bg-slate-950/90 px-3 py-1 text-[11px] font-medium text-blue-200 shadow-lg">
+            {t('mirror.ghostBanner')}
+          </span>
+        </div>
+      )}
 
       {/* Top-anchored Toasts inside MirrorWindow keep Android's bottom dock and gesture bar unobstructed */}
       <TransferToast
@@ -907,6 +963,28 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
           mode="rom"
           vendor={romGuideVendor}
           onClose={() => setRomGuideVendor(null)}
+        />
+      )}
+
+      {bootstrap && (
+        <MediaGalleryModal
+          locale={locale}
+          open={mediaGalleryOpen}
+          serial={bootstrap.serial}
+          deviceTitle={baseDeviceTitle}
+          onClose={() => setMediaGalleryOpen(false)}
+          onTaskStarted={upsertTask}
+        />
+      )}
+
+      {bootstrap && (
+        <AppLauncherDrawer
+          locale={locale}
+          open={appLauncherOpen}
+          serial={bootstrap.serial}
+          deviceTitle={baseDeviceTitle}
+          onClose={() => setAppLauncherOpen(false)}
+          onLaunchApp={handleLaunchApp}
         />
       )}
 

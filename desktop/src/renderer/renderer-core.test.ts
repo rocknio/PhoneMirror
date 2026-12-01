@@ -314,9 +314,9 @@ describe('PinchGestureController & MirrorInputController', () => {
     expect(registeredName).toBe(PCM_WORKLET_PROCESSOR_NAME)
     expect(ProcessorCtor).not.toBeNull()
     const proc = new ProcessorCtor!()
-    // Push 40ms (1920 frames) to prime the worklet ring buffer
+    // Push 65ms (3120 frames) to prime the Wi-Fi jitter-tolerant worklet ring buffer
     proc.port.onmessage?.({
-      data: { type: 'pcm', left: new Float32Array(1920).fill(0.4), right: new Float32Array(1920).fill(-0.4) }
+      data: { type: 'pcm', left: new Float32Array(3120).fill(0.4), right: new Float32Array(3120).fill(-0.4) }
     })
     const outL = new Float32Array(128)
     const outR = new Float32Array(128)

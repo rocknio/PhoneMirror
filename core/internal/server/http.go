@@ -56,6 +56,8 @@ type AppServer struct {
 	discovery      *mdns.Discovery
 	clipCoord      *clipboard.Coordinator
 	transferMgr    *transfer.Manager
+	qrMgr          *qrPairManager
+	mediaCache     *mediaCache
 	controlHub     *ControlHub
 	upgrader       websocket.Upgrader
 	onShutdown     func()
@@ -84,6 +86,8 @@ func NewAppServer(opts Options) *AppServer {
 		adbClient:       opts.ADBClient,
 		tracker:         opts.Tracker,
 		discovery:       opts.Discovery,
+		qrMgr:           &qrPairManager{},
+		mediaCache:      newMediaCache(),
 		controlHub:      NewControlHub(),
 		onShutdown:      opts.OnShutdown,
 		sessionFactory:  opts.SessionFactory,
@@ -154,6 +158,9 @@ func (s *AppServer) registerRoutes() {
 	s.mux.Handle("POST /api/v1/wireless/connect", s.requireAuth(http.HandlerFunc(s.handleWirelessConnect)))
 	s.mux.Handle("POST /api/v1/wireless/disconnect", s.requireAuth(http.HandlerFunc(s.handleWirelessDisconnect)))
 	s.mux.Handle("POST /api/v1/wireless/pair", s.requireAuth(http.HandlerFunc(s.handleWirelessPair)))
+	s.mux.Handle("POST /api/v1/wireless/qr-pair", s.requireAuth(http.HandlerFunc(s.handleStartQRPair)))
+	s.mux.Handle("GET /api/v1/wireless/qr-pair/{id}", s.requireAuth(http.HandlerFunc(s.handleGetQRPairStatus)))
+	s.mux.Handle("DELETE /api/v1/wireless/qr-pair/{id}", s.requireAuth(http.HandlerFunc(s.handleCancelQRPair)))
 	s.mux.Handle("POST /api/v1/sessions", s.requireAuth(http.HandlerFunc(s.handleCreateSession)))
 	s.mux.Handle("GET /api/v1/sessions", s.requireAuth(http.HandlerFunc(s.handleListSessions)))
 	s.mux.Handle("PATCH /api/v1/sessions/{id}", s.requireAuth(http.HandlerFunc(s.handlePatchSession)))
@@ -162,6 +169,12 @@ func (s *AppServer) registerRoutes() {
 	s.mux.Handle("POST /api/v1/devices/{serial}/push", s.requireAuth(http.HandlerFunc(s.handlePushFiles)))
 	s.mux.Handle("POST /api/v1/devices/{serial}/pull", s.requireAuth(http.HandlerFunc(s.handlePullFiles)))
 	s.mux.Handle("GET /api/v1/devices/{serial}/files", s.requireAuth(http.HandlerFunc(s.handleListFiles)))
+	s.mux.Handle("POST /api/v1/devices/{serial}/files/mkdir", s.requireAuth(http.HandlerFunc(s.handleMakeDir)))
+	s.mux.Handle("POST /api/v1/devices/{serial}/files/delete", s.requireAuth(http.HandlerFunc(s.handleDeleteFiles)))
+	s.mux.Handle("GET /api/v1/devices/{serial}/media", s.requireAuth(http.HandlerFunc(s.handleListMedia)))
+	s.mux.HandleFunc("GET /api/v1/devices/{serial}/media/content", s.handleMediaContent)
+	s.mux.Handle("GET /api/v1/devices/{serial}/apps", s.requireAuth(http.HandlerFunc(s.handleListApps)))
+	s.mux.Handle("GET /api/v1/devices/{serial}/encoders", s.requireAuth(http.HandlerFunc(s.handleListEncoders)))
 	s.mux.Handle("POST /api/v1/devices/{serial}/install-apk", s.requireAuth(http.HandlerFunc(s.handleInstallAPK)))
 	s.mux.Handle("DELETE /api/v1/transfers/{taskId}", s.requireAuth(http.HandlerFunc(s.handleCancelTransfer)))
 	s.mux.Handle("GET /api/v1/devices/{serial}/screenshot", s.requireAuth(http.HandlerFunc(s.handleScreenshot)))
@@ -246,7 +259,9 @@ func (s *AppServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *AppServer) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	s.cancelActiveQRPair()
 	s.CloseAllSessions()
+	s.mediaCache.Close()
 	writeOK(w, map[string]any{"shuttingDown": true})
 	// Flush HTTP 200 response before signaling server shutdown so client does not observe premature EOF.
 	_ = http.NewResponseController(w).Flush()
@@ -398,9 +413,16 @@ func (s *AppServer) handleCreateSession(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Atomically check for existing active session OR join an in-flight start for the same serial (prevents TOCTOU race).
+	// Composite session key: main mirror uses serial alone; independent Android app virtual-display
+	// windows use serial + "::app::" + startApp so multiple app windows can run alongside the main mirror!
+	sessionKey := req.Serial
+	if strings.TrimSpace(req.NewDisplaySpec) != "" || strings.TrimSpace(req.StartApp) != "" {
+		sessionKey = req.Serial + "::app::" + strings.TrimPrefix(strings.TrimSpace(req.StartApp), "+")
+	}
+
+	// Atomically check for existing active session OR join an in-flight start for the same sessionKey (prevents TOCTOU race).
 	s.mu.Lock()
-	if existingID, exists := s.serialToSession[req.Serial]; exists {
+	if existingID, exists := s.serialToSession[sessionKey]; exists {
 		if existing, ok := s.sessions[existingID]; ok {
 			sum := existing.Summary()
 			if sum.State != scrcpy.StateClosed && sum.State != scrcpy.StateError {
@@ -416,7 +438,7 @@ func (s *AppServer) handleCreateSession(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	if inflight, busy := s.startingSerials[req.Serial]; busy {
+	if inflight, busy := s.startingSerials[sessionKey]; busy {
 		s.mu.Unlock()
 		select {
 		case <-inflight.done:
@@ -432,7 +454,7 @@ func (s *AppServer) handleCreateSession(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	inflight := &inFlightStart{done: make(chan struct{})}
-	s.startingSerials[req.Serial] = inflight
+	s.startingSerials[sessionKey] = inflight
 	s.mu.Unlock()
 
 	var finalResp CreateSessionResponse
@@ -441,7 +463,7 @@ func (s *AppServer) handleCreateSession(w http.ResponseWriter, r *http.Request) 
 		inflight.resp = finalResp
 		inflight.err = finalErr
 		s.mu.Lock()
-		delete(s.startingSerials, req.Serial)
+		delete(s.startingSerials, sessionKey)
 		s.mu.Unlock()
 		close(inflight.done)
 	}()
@@ -470,7 +492,7 @@ func (s *AppServer) handleCreateSession(w http.ResponseWriter, r *http.Request) 
 				Reason:    reason,
 			})
 			if state == scrcpy.StateClosed {
-				s.removeSessionMapping(id, serial)
+				s.removeSessionMapping(id, sessionKey)
 			}
 		},
 		OnWarning: func(id, code, vendor, message string) {
@@ -499,7 +521,7 @@ func (s *AppServer) handleCreateSession(w http.ResponseWriter, r *http.Request) 
 
 	s.mu.Lock()
 	s.sessions[sessionID] = sess
-	s.serialToSession[req.Serial] = sessionID
+	s.serialToSession[sessionKey] = sessionID
 	s.mu.Unlock()
 
 	finalResp = CreateSessionResponse{
@@ -561,9 +583,79 @@ func (s *AppServer) handleDeleteSession(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, errs.CodeNotFound, "session not found", nil)
 		return
 	}
-	s.removeSessionMapping(id, sess.Serial())
+	s.removeSessionByID(id)
 	sess.Close()
 	writeOK(w, map[string]bool{"closed": true})
+}
+
+func (s *AppServer) handleMakeDir(w http.ResponseWriter, r *http.Request) {
+	serial, err := url.PathUnescape(r.PathValue("serial"))
+	if err != nil || strings.TrimSpace(serial) == "" {
+		writeError(w, http.StatusBadRequest, errs.CodeInvalidRequest, "invalid device serial", nil)
+		return
+	}
+	var req MakeDirRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAppError(w, err)
+		return
+	}
+	if err := s.adbClient.MakeDir(r.Context(), serial, req.Path); err != nil {
+		writeAppError(w, err)
+		return
+	}
+	writeOK(w, map[string]bool{"created": true})
+}
+
+func (s *AppServer) handleDeleteFiles(w http.ResponseWriter, r *http.Request) {
+	serial, err := url.PathUnescape(r.PathValue("serial"))
+	if err != nil || strings.TrimSpace(serial) == "" {
+		writeError(w, http.StatusBadRequest, errs.CodeInvalidRequest, "invalid device serial", nil)
+		return
+	}
+	var req DeleteFilesRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeAppError(w, err)
+		return
+	}
+	if err := s.adbClient.DeletePaths(r.Context(), serial, req.Paths); err != nil {
+		writeAppError(w, err)
+		return
+	}
+	writeOK(w, map[string]bool{"deleted": true})
+}
+
+func (s *AppServer) handleListApps(w http.ResponseWriter, r *http.Request) {
+	serial, err := url.PathUnescape(r.PathValue("serial"))
+	if err != nil || strings.TrimSpace(serial) == "" {
+		writeError(w, http.StatusBadRequest, errs.CodeInvalidRequest, "invalid device serial", nil)
+		return
+	}
+	apps, err := scrcpy.ListInstalledApps(r.Context(), s.adbClient, serial, s.scrcpyJarPath, s.scrcpyVersion)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	if apps == nil {
+		apps = []scrcpy.InstalledApp{}
+	}
+	writeOK(w, map[string]any{"apps": apps})
+}
+
+func (s *AppServer) handleListEncoders(w http.ResponseWriter, r *http.Request) {
+	serial, err := url.PathUnescape(r.PathValue("serial"))
+	if err != nil || strings.TrimSpace(serial) == "" {
+		writeError(w, http.StatusBadRequest, errs.CodeInvalidRequest, "invalid device serial", nil)
+		return
+	}
+	encoders, err := scrcpy.ListVideoEncoders(r.Context(), s.adbClient, serial, s.scrcpyJarPath, s.scrcpyVersion)
+	if err != nil {
+		writeAppError(w, err)
+		return
+	}
+	if encoders == nil {
+		encoders = []scrcpy.DeviceEncoder{}
+	}
+	writeOK(w, map[string]any{"encoders": encoders})
 }
 
 func (s *AppServer) handlePushFiles(w http.ResponseWriter, r *http.Request) {
@@ -724,11 +816,22 @@ func (s *AppServer) getSession(id string) (*scrcpy.Session, bool) {
 	return sess, ok
 }
 
-func (s *AppServer) removeSessionMapping(id, serial string) {
+func (s *AppServer) removeSessionMapping(id, sessionKey string) {
 	s.mu.Lock()
 	delete(s.sessions, id)
-	if cur, ok := s.serialToSession[serial]; ok && cur == id {
-		delete(s.serialToSession, serial)
+	if cur, ok := s.serialToSession[sessionKey]; ok && cur == id {
+		delete(s.serialToSession, sessionKey)
+	}
+	s.mu.Unlock()
+}
+
+func (s *AppServer) removeSessionByID(id string) {
+	s.mu.Lock()
+	delete(s.sessions, id)
+	for k, v := range s.serialToSession {
+		if v == id {
+			delete(s.serialToSession, k)
+		}
 	}
 	s.mu.Unlock()
 }

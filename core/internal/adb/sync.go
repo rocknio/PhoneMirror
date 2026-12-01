@@ -692,6 +692,63 @@ func (c *Client) PullPaths(ctx context.Context, serial string, remotePaths []str
 	return topSaved, nil
 }
 
+// isProtectedRemotePath guards against accidental deletion of root or top-level system directories.
+func isProtectedRemotePath(p string) bool {
+	clean := path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(p), "/"))
+	switch clean {
+	case "/", "/sdcard", "/storage", "/storage/emulated", "/storage/emulated/0", "/data", "/system", "/vendor", "/etc", "/proc", "/dev":
+		return true
+	}
+	return false
+}
+
+// MakeDir creates a directory on the Android device (mkdir -p) with strict POSIX quoting.
+func (c *Client) MakeDir(ctx context.Context, serial, remoteDir string) error {
+	trimmed := strings.TrimSpace(remoteDir)
+	if trimmed == "" || len(trimmed) > syncMaxPathBytes {
+		return errs.New(errs.CodeInvalidRequest, http.StatusBadRequest, "invalid remote directory path")
+	}
+	clean := path.Clean("/" + strings.TrimPrefix(trimmed, "/"))
+	if clean == "/" {
+		return errs.New(errs.CodeInvalidRequest, http.StatusBadRequest, "cannot create root directory")
+	}
+	out, err := c.Shell(ctx, serial, "mkdir -p -- "+POSIXQuote(clean)+" && echo __PM_OK__")
+	if err != nil {
+		return errs.Wrap(errs.CodeFilePushFailed, http.StatusBadGateway, "failed to create remote folder", err)
+	}
+	if !strings.Contains(out, "__PM_OK__") {
+		return errs.New(errs.CodeFilePushFailed, http.StatusBadGateway, fmt.Sprintf("mkdir failed: %s", strings.TrimSpace(out)))
+	}
+	return nil
+}
+
+// DeletePaths removes one or more remote files/directories on the Android device (rm -rf) with safety guards.
+func (c *Client) DeletePaths(ctx context.Context, serial string, remotePaths []string) error {
+	if len(remotePaths) == 0 {
+		return errs.New(errs.CodeInvalidRequest, http.StatusBadRequest, "no remote paths provided")
+	}
+	quoted := make([]string, 0, len(remotePaths))
+	for _, rp := range remotePaths {
+		trimmed := strings.TrimSpace(rp)
+		if trimmed == "" || len(trimmed) > syncMaxPathBytes {
+			return errs.New(errs.CodeInvalidRequest, http.StatusBadRequest, "invalid remote path")
+		}
+		clean := path.Clean("/" + strings.TrimPrefix(trimmed, "/"))
+		if isProtectedRemotePath(clean) {
+			return errs.New(errs.CodeInvalidRequest, http.StatusBadRequest, fmt.Sprintf("refusing to delete protected path %s", clean))
+		}
+		quoted = append(quoted, POSIXQuote(clean))
+	}
+	out, err := c.Shell(ctx, serial, "rm -rf -- "+strings.Join(quoted, " ")+" && echo __PM_OK__")
+	if err != nil {
+		return errs.Wrap(errs.CodeFilePushFailed, http.StatusBadGateway, "failed to delete remote files", err)
+	}
+	if !strings.Contains(out, "__PM_OK__") {
+		return errs.New(errs.CodeFilePushFailed, http.StatusBadGateway, fmt.Sprintf("rm failed: %s", strings.TrimSpace(out)))
+	}
+	return nil
+}
+
 // POSIXQuote safely single-quotes a string for POSIX sh execution on Android.
 func POSIXQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

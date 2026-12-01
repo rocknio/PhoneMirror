@@ -35,7 +35,11 @@ export class VideoPipeline {
   private readonly ctx: CanvasRenderingContext2D | null
   private readonly callbacks: VideoRendererCallbacks
   private decoder: VideoDecoder | null = null
-  private pendingFrame: VideoFrame | null = null
+  // Short burst-smoothing FIFO queue (max 3 decoded frames): over Wi-Fi, TCP/ADB-TLS coalesces 2–5 frames into a
+  // single 0ms burst after a 60–110ms radio gap; drawing 1 frame per vsync instead of dropping every burst frame
+  // keeps motion smooth without adding perceptible latency (at most ~33-50ms ceiling).
+  private readonly frameQueue: VideoFrame[] = []
+  private readonly maxQueuedFrames = 3
   private rafId: number | null = null
   private recoverTimer: ReturnType<typeof setTimeout> | null = null
   private currentCodec: 'h264' | 'h265' = 'h264'
@@ -58,12 +62,16 @@ export class VideoPipeline {
     return { width: this.videoWidth, height: this.videoHeight }
   }
 
+  private clearFrameQueue(): void {
+    while (this.frameQueue.length > 0) {
+      const f = this.frameQueue.shift()
+      f?.close()
+    }
+  }
+
   resetForReconnect(): void {
     this.waitingForKey = true
-    if (this.pendingFrame) {
-      this.pendingFrame.close()
-      this.pendingFrame = null
-    }
+    this.clearFrameQueue()
   }
 
   configure(
@@ -257,17 +265,24 @@ export class VideoPipeline {
       this.callbacks.onDimensionsChanged(fw, fh)
     }
 
-    if (this.pendingFrame) {
-      this.pendingFrame.close()
+    // Keep a bounded FIFO (max 3 frames) so frames arriving in a Wi-Fi TCP burst play out smoothly across
+    // consecutive vsyncs rather than skipping 3-4 frames at once, while capping worst-case display lag <= ~50ms.
+    while (this.frameQueue.length >= this.maxQueuedFrames) {
+      const stale = this.frameQueue.shift()
+      stale?.close()
     }
-    this.pendingFrame = frame
+    this.frameQueue.push(frame)
 
     if (this.rafId === null) {
-      this.rafId = requestAnimationFrame(() => {
-        this.rafId = null
-        this.renderPendingFrame()
-      })
+      this.scheduleNextRender()
     }
+  }
+
+  private scheduleNextRender(): void {
+    this.rafId = requestAnimationFrame(() => {
+      this.rafId = null
+      this.renderNextFrame()
+    })
   }
 
   private syncCanvasBackingSize(width: number, height: number): void {
@@ -277,9 +292,8 @@ export class VideoPipeline {
     }
   }
 
-  private renderPendingFrame(): void {
-    const frame = this.pendingFrame
-    this.pendingFrame = null
+  private renderNextFrame(): void {
+    const frame = this.frameQueue.shift()
     if (!frame) return
     try {
       if (this.ctx && !this.closed) {
@@ -287,6 +301,9 @@ export class VideoPipeline {
       }
     } finally {
       frame.close()
+    }
+    if (this.frameQueue.length > 0 && !this.closed && this.rafId === null) {
+      this.scheduleNextRender()
     }
   }
 
@@ -300,10 +317,7 @@ export class VideoPipeline {
       cancelAnimationFrame(this.rafId)
       this.rafId = null
     }
-    if (this.pendingFrame) {
-      this.pendingFrame.close()
-      this.pendingFrame = null
-    }
+    this.clearFrameQueue()
     if (this.decoder) {
       try {
         if (this.decoder.state !== 'closed') {

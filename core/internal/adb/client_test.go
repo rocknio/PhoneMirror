@@ -149,7 +149,7 @@ func TestParseTrackDevicesAndProbeMeta(t *testing.T) {
 	if devs[2].State != "unauthorized" {
 		t.Fatalf("expected unauthorized state, got %+v", devs[2])
 	}
-	if devs[3].Serial != "adb-9PH67DKVXKJRFEMN-rITtU5 (2)._adb-tls-connect._tcp" || devs[3].State != "device" || devs[3].ConnectionType != "wifi" || devs[3].Model != "24090RA29C" {
+	if devs[3].Serial != "adb-9PH67DKVXKJRFEMN-rITtU5 (2)._adb-tls-connect._tcp" || devs[3].State != "device" || devs[3].ConnectionType != "wifi" || devs[3].Model != "24090RA29C" || !devs[3].AudioSupported {
 		t.Fatalf("unexpected spaced mDNS wireless serial parsed: %+v", devs[3])
 	}
 
@@ -560,5 +560,32 @@ func TestSyncListDirAndPullPaths(t *testing.T) {
 	got2, err := os.ReadFile(filepath.Join(outDir, "sub", "a.bin"))
 	if err != nil || string(got2) != "12345" {
 		t.Fatalf("unexpected pulled nested file content: %q err=%v", string(got2), err)
+	}
+}
+
+func TestMakeDirAndDeletePathsSafety(t *testing.T) {
+	srv := startMockADBServer(t)
+	var ran []string
+	srv.deviceFn = func(serial, service string, conn net.Conn) {
+		ran = append(ran, service)
+		_, _ = io.WriteString(conn, "OKAY")
+		_, _ = io.WriteString(conn, "__PM_OK__\n")
+	}
+	client := NewClientWithAddr("127.0.0.1", srv.port())
+
+	if err := client.MakeDir(context.Background(), "DEV1", "/sdcard/Download/new folder"); err != nil {
+		t.Fatalf("MakeDir failed: %v", err)
+	}
+	if err := client.DeletePaths(context.Background(), "DEV1", []string{"/sdcard/Download/a.txt"}); err != nil {
+		t.Fatalf("DeletePaths failed: %v", err)
+	}
+	// Protected paths must be refused without touching device.
+	for _, bad := range []string{"/", "/sdcard", "/storage/emulated/0", "/system"} {
+		if err := client.DeletePaths(context.Background(), "DEV1", []string{bad}); err == nil {
+			t.Fatalf("expected protected path %q deletion to be rejected", bad)
+		}
+	}
+	if len(ran) != 2 {
+		t.Fatalf("expected exactly 2 shell commands executed, got %d: %v", len(ran), ran)
 	}
 }

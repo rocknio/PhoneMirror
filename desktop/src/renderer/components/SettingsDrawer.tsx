@@ -1,10 +1,11 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
-import { Check, X } from 'lucide-react'
+import { Check, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react'
 import type {
   GeneralConfig,
   LanguagePreference,
   ScreenshotMode,
-  ThemePreference
+  ThemePreference,
+  UpdateCheckResult
 } from '../../shared/types'
 import type { I18nKey, LocaleCode } from '../i18n'
 import { translate } from '../i18n'
@@ -29,6 +30,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [fileDir, setFileDir] = useState(general.filePushTargetDir)
   const [shotDir, setShotDir] = useState(general.screenshotDir)
   const [justSaved, setJustSaved] = useState(false)
+  const [appVersion, setAppVersion] = useState('')
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
+  const [updateError, setUpdateError] = useState<string | null>(null)
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idPrefix = useId()
 
@@ -37,6 +42,10 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       setCustomAdb(general.customAdbPath)
       setFileDir(general.filePushTargetDir)
       setShotDir(general.screenshotDir)
+      void window.phoneMirror
+        .getEnv()
+        .then((env) => setAppVersion(env.version))
+        .catch(() => {})
     }
   }, [open, general.customAdbPath, general.filePushTargetDir, general.screenshotDir])
 
@@ -311,6 +320,70 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   {t('settings.browse')}
                 </button>
               </div>
+            </div>
+
+            {/* In-app GitHub Releases update checker */}
+            <div className="rounded-xl border border-pm-border bg-pm-bg/50 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs text-pm-text-secondary">
+                  {t('settings.currentVersion')}:{' '}
+                  <span className="font-mono font-semibold text-pm-text">v{appVersion || '0.1.0'}</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={async () => {
+                    setCheckingUpdate(true)
+                    setUpdateError(null)
+                    try {
+                      const res = await window.phoneMirror.checkUpdate()
+                      setUpdateResult(res)
+                    } catch (err) {
+                      setUpdateError((err as Error).message)
+                    } finally {
+                      setCheckingUpdate(false)
+                    }
+                  }}
+                  className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-pm-border px-2.5 py-1 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text disabled:opacity-50"
+                >
+                  {checkingUpdate ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {checkingUpdate ? t('settings.checkingUpdate') : t('settings.checkUpdate')}
+                </button>
+              </div>
+
+              {updateResult && (
+                <div role="status" className="mt-2.5 flex items-center justify-between gap-2 border-t border-pm-border pt-2 text-xs">
+                  {updateResult.hasUpdate ? (
+                    <>
+                      <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                        {t('settings.updateAvailable')}: v{updateResult.latestVersion}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void window.phoneMirror.openExternalUrl(updateResult.releaseUrl)}
+                        className="pm-focus-ring inline-flex items-center gap-1 rounded-md bg-pm-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-pm-accent-hover"
+                      >
+                        {t('settings.downloadUpdate')}
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </>
+                  ) : (
+                    <span className="text-pm-text-muted">
+                      {t('settings.upToDate')} (v{updateResult.latestVersion})
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {updateError && (
+                <p role="alert" className="select-text mt-2 text-[11px] text-rose-600 dark:text-rose-400">
+                  {updateError}
+                </p>
+              )}
             </div>
           </section>
         </div>

@@ -75,14 +75,17 @@ function bootstrap(): void {
 
     const openMirrorForDevice = async (
       serial: string,
-      hevcHardwareSupported = false
+      hevcHardwareSupported = false,
+      appOptions?: { packageName: string; appName: string; displaySpec?: string }
     ): Promise<{ sessionId: string }> => {
-      const existingSessionId = windowManager.focusMirrorForSerial(serial)
+      const appPkg = appOptions?.packageName?.trim() || undefined
+      const existingSessionId = windowManager.focusMirrorForSerial(serial, appPkg)
       if (existingSessionId) {
         return { sessionId: existingSessionId }
       }
 
-      const pending = inFlightOpens.get(serial)
+      const openKey = appPkg ? `${serial}::app::${appPkg}` : serial
+      const pending = inFlightOpens.get(openKey)
       if (pending) {
         return pending
       }
@@ -100,23 +103,42 @@ function bootstrap(): void {
 
         const pref = configStore.getDevicePref(device.deviceKey)
         const general = configStore.getGeneral()
-        const preset = getPreset(pref.preset)
+        const preset = getPreset(pref.preset, pref.customQuality)
 
         const useHevc =
           device.connectionType === 'wifi' && general.preferHevcOnWifi && hevcHardwareSupported
+        // Wireless ADB TLS tunnels multiplex video + audio + touch over a single Wi-Fi TCP stream;
+        // cap wireless bitrate gently on non-custom presets to prevent TCP congestion bursts while keeping sharpness.
+        const effectiveBitRate =
+          device.connectionType === 'wifi' && pref.preset !== 'custom'
+            ? useHevc
+              ? Math.min(preset.videoBitRate, 5_000_000)
+              : Math.min(preset.videoBitRate, 6_000_000)
+            : preset.videoBitRate
+
+        const audioRoute = pref.audioRoute ?? (pref.audioEnabled ? 'pc' : 'device')
+        const effectiveAudioEnabled = device.audioSupported && audioRoute !== 'device'
 
         const created = await coreClient.createSession({
           serial: device.serial,
           preset: pref.preset,
-          maxSize: preset.maxSize,
+          maxSize: appPkg ? 0 : preset.maxSize,
           maxFps: preset.maxFps,
-          videoBitRate: preset.videoBitRate,
+          videoBitRate: effectiveBitRate,
           videoCodec: useHevc ? 'h265' : 'h264',
-          audioEnabled: device.audioSupported && pref.audioEnabled,
-          screenOff: pref.screenOffOnMirror,
+          audioEnabled: effectiveAudioEnabled,
+          audioRoute,
+          screenOff: appPkg ? false : pref.screenOffOnMirror,
           stayAwake: pref.stayAwake,
           clipboardSync: pref.clipboardSync,
-          inputMode: pref.inputMode
+          inputMode: pref.inputMode,
+          ...(appPkg
+            ? {
+                newDisplaySpec: appOptions?.displaySpec || '720x1280/280',
+                startApp: `+${appPkg}`,
+                appName: appOptions?.appName || appPkg
+              }
+            : {})
         })
 
         clipboardBridge.setSessionSyncActive(created.sessionId, pref.clipboardSync)
@@ -124,10 +146,10 @@ function bootstrap(): void {
         windowManager.openMirrorWindow(created.sessionId, created.device, created.session, wsUrl)
         return { sessionId: created.sessionId }
       })().finally(() => {
-        inFlightOpens.delete(serial)
+        inFlightOpens.delete(openKey)
       })
 
-      inFlightOpens.set(serial, task)
+      inFlightOpens.set(openKey, task)
       return task
     }
 
@@ -139,8 +161,9 @@ function bootstrap(): void {
       await Promise.allSettled(
         activeMirrors.map(async (mirror) => {
           const pref = configStore.getDevicePref(mirror.deviceKey)
-          const preset = getPreset(pref.preset)
+          const preset = getPreset(pref.preset, pref.customQuality)
           const wasClipSync = clipboardBridge.isSessionSyncActive(mirror.sessionId)
+          const audioRoute = pref.audioRoute ?? (pref.audioEnabled ? 'pc' : 'device')
           try {
             const created = await coreClient.createSession({
               serial: mirror.serial,
@@ -149,7 +172,8 @@ function bootstrap(): void {
               maxFps: preset.maxFps,
               videoBitRate: preset.videoBitRate,
               videoCodec: 'h264',
-              audioEnabled: mirror.device.audioSupported && pref.audioEnabled,
+              audioEnabled: mirror.device.audioSupported && audioRoute !== 'device',
+              audioRoute,
               screenOff: pref.screenOffOnMirror,
               stayAwake: pref.stayAwake,
               clipboardSync: wasClipSync,
@@ -222,19 +246,23 @@ function bootstrap(): void {
           windowManager.broadcastToAllWindows('devices:updated', { connected, discovered })
 
           const readyOnline = connected.filter((d) => d.state === 'device')
-          const newSerials = readyOnline.filter((d) => !lastConnectedSerials.has(d.serial))
+          // Wait until initial metadata probe finishes (sdkInt > 0) before auto-opening so deviceKey (ro.serialno),
+          // audioSupported (Android 11+), marketName, brand, and per-device preferences are all resolved accurately.
+          const probedOnline = readyOnline.filter((d) => (d.sdkInt ?? 0) > 0)
+          const newSerials = probedOnline.filter((d) => !lastConnectedSerials.has(d.serial))
 
           if (
             coreInitializedOnce &&
             configStore.getGeneral().autoOpenOnSingleDevice &&
             readyOnline.length === 1 &&
+            probedOnline.length === 1 &&
             newSerials.length === 1 &&
             windowManager.canAutoOpenForSerial(newSerials[0].serial)
           ) {
             void openMirrorForDevice(newSerials[0].serial).catch(() => {})
           }
 
-          lastConnectedSerials = new Set(readyOnline.map((d) => d.serial))
+          lastConnectedSerials = new Set(probedOnline.map((d) => d.serial))
           coreInitializedOnce = true
           break
         }
@@ -315,6 +343,7 @@ function bootstrap(): void {
       cleanupInFlight = true
       void (async () => {
         try {
+          windowManager.cleanupGlobalShortcuts()
           clipboardBridge.dispose()
           trayManager.dispose()
           await coreManager.stop(() => coreClient.shutdown())

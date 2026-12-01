@@ -578,6 +578,7 @@ func ParseTrackDevicesOutput(payload string) []Device {
 			ConnectionType: inferConnectionType(serial),
 			Vendor:         "generic",
 			Supported:      true, // Refined once metadata is probed.
+			AudioSupported: true, // Refined to sdkInt >= 30 once metadata is probed (avoids false audio disable during early auto-open).
 		}
 		for _, kv := range fields[metaStart:] {
 			parts := strings.SplitN(kv, ":", 2)

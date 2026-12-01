@@ -80,6 +80,16 @@ type DeviceFilesData struct {
 	Entries []adb.RemoteFileEntry `json:"entries"`
 }
 
+// MakeDirRequest creates a folder on the remote device.
+type MakeDirRequest struct {
+	Path string `json:"path"`
+}
+
+// DeleteFilesRequest deletes one or more files/folders on the remote device.
+type DeleteFilesRequest struct {
+	Paths []string `json:"paths"`
+}
+
 // InstallAPKRequest triggers async `pm install -r -t` on a device.
 type InstallAPKRequest struct {
 	APKPath string `json:"apkPath"`

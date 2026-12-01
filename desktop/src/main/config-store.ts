@@ -19,7 +19,13 @@ export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
 export const DEFAULT_DEVICE_PREFERENCE: DevicePreference = {
   alias: '',
   preset: 'balanced',
+  customQuality: {
+    maxSize: 1920,
+    maxFps: 60,
+    videoBitRate: 8_000_000
+  },
   audioEnabled: true,
+  audioRoute: 'pc',
   volume: 1.0,
   muted: false,
   screenOffOnMirror: false,
@@ -27,7 +33,8 @@ export const DEFAULT_DEVICE_PREFERENCE: DevicePreference = {
   clipboardSync: true,
   inputMode: 'hybrid',
   alwaysOnTop: false,
-  toolbarPinned: true
+  toolbarPinned: true,
+  ghostOpacity: 0.65
 }
 
 export function createDefaultAppConfig(): AppConfig {
@@ -70,19 +77,49 @@ export function sanitizeGeneralConfig(raw: Partial<GeneralConfig> | undefined): 
 export function sanitizeDevicePreference(raw: Partial<DevicePreference> | undefined): DevicePreference {
   const d = raw ?? {}
   const preset =
-    d.preset === 'low_latency' || d.preset === 'balanced' || d.preset === 'high_quality'
+    d.preset === 'low_latency' || d.preset === 'balanced' || d.preset === 'high_quality' || d.preset === 'custom'
       ? d.preset
       : DEFAULT_DEVICE_PREFERENCE.preset
+  const audioRoute =
+    d.audioRoute === 'pc' || d.audioRoute === 'device' || d.audioRoute === 'both'
+      ? d.audioRoute
+      : d.audioEnabled === false
+        ? 'device'
+        : DEFAULT_DEVICE_PREFERENCE.audioRoute
   const inputMode = d.inputMode === 'uhid' ? 'uhid' : 'hybrid'
   const volume =
     typeof d.volume === 'number' && Number.isFinite(d.volume)
       ? Math.max(0, Math.min(1, d.volume))
       : DEFAULT_DEVICE_PREFERENCE.volume
+  const ghostOpacity =
+    typeof d.ghostOpacity === 'number' && Number.isFinite(d.ghostOpacity)
+      ? Math.max(0.25, Math.min(1, d.ghostOpacity))
+      : DEFAULT_DEVICE_PREFERENCE.ghostOpacity
+
+  const rawCustom = d.customQuality
+  const customQuality = {
+    maxSize:
+      typeof rawCustom?.maxSize === 'number' && Number.isFinite(rawCustom.maxSize)
+        ? rawCustom.maxSize === 0
+          ? 0
+          : Math.max(640, Math.min(4096, Math.round(rawCustom.maxSize)))
+        : 1920,
+    maxFps:
+      typeof rawCustom?.maxFps === 'number' && Number.isFinite(rawCustom.maxFps)
+        ? Math.max(15, Math.min(144, Math.round(rawCustom.maxFps)))
+        : 60,
+    videoBitRate:
+      typeof rawCustom?.videoBitRate === 'number' && Number.isFinite(rawCustom.videoBitRate)
+        ? Math.max(1_000_000, Math.min(40_000_000, Math.round(rawCustom.videoBitRate)))
+        : 8_000_000
+  }
 
   const pref: DevicePreference = {
     alias: typeof d.alias === 'string' ? d.alias : '',
     preset,
-    audioEnabled: typeof d.audioEnabled === 'boolean' ? d.audioEnabled : DEFAULT_DEVICE_PREFERENCE.audioEnabled,
+    customQuality,
+    audioEnabled: audioRoute !== 'device',
+    audioRoute,
     volume,
     muted: typeof d.muted === 'boolean' ? d.muted : DEFAULT_DEVICE_PREFERENCE.muted,
     screenOffOnMirror:
@@ -95,7 +132,8 @@ export function sanitizeDevicePreference(raw: Partial<DevicePreference> | undefi
     inputMode,
     alwaysOnTop: typeof d.alwaysOnTop === 'boolean' ? d.alwaysOnTop : DEFAULT_DEVICE_PREFERENCE.alwaysOnTop,
     toolbarPinned:
-      typeof d.toolbarPinned === 'boolean' ? d.toolbarPinned : DEFAULT_DEVICE_PREFERENCE.toolbarPinned
+      typeof d.toolbarPinned === 'boolean' ? d.toolbarPinned : DEFAULT_DEVICE_PREFERENCE.toolbarPinned,
+    ghostOpacity
   }
 
   if (d.windowBounds && typeof d.windowBounds.height === 'number' && Number.isFinite(d.windowBounds.height)) {

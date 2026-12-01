@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -74,13 +75,17 @@ type SessionConfig struct {
 	MaxFps         int    `json:"maxFps"`
 	VideoBitRate   int    `json:"videoBitRate"`
 	VideoCodec     string `json:"videoCodec"` // "h264" or "h265"
+	VideoEncoder   string `json:"videoEncoder,omitempty"`
 	AudioEnabled   bool   `json:"audioEnabled"`
+	AudioRoute     string `json:"audioRoute,omitempty"` // "pc" | "device" | "both"
 	ScreenOff      bool   `json:"screenOff"`
 	StayAwake      bool   `json:"stayAwake"`
 	ClipboardSync  bool   `json:"clipboardSync"`
 	InputMode      string `json:"inputMode"` // "hybrid" or "uhid"
 	DisplayID      int    `json:"displayId,omitempty"`
 	NewDisplaySpec string `json:"newDisplaySpec,omitempty"`
+	StartApp       string `json:"startApp,omitempty"`
+	AppName        string `json:"appName,omitempty"`
 }
 
 // SessionPatch holds runtime mutable fields for PATCH /api/v1/sessions/{id}.
@@ -101,10 +106,13 @@ type SessionSummary struct {
 	Width                uint32       `json:"width"`
 	Height               uint32       `json:"height"`
 	AudioActive          bool         `json:"audioActive"`
+	AudioRoute           string       `json:"audioRoute"`
 	ScreenOff            bool         `json:"screenOff"`
 	StayAwake            bool         `json:"stayAwake"`
 	ClipboardSync        bool         `json:"clipboardSync"`
 	InputMode            string       `json:"inputMode"`
+	AppPackage           string       `json:"appPackage,omitempty"`
+	AppName              string       `json:"appName,omitempty"`
 	ReconnectAttempt     int          `json:"reconnectAttempt"`
 	PendingRestartFields []string     `json:"pendingRestartFields,omitempty"`
 }
@@ -192,9 +200,28 @@ func NewSession(
 	callbacks SessionCallbacks,
 ) *Session {
 	applyPresetDefaults(&cfg)
+	// Normalize audioRoute ("pc" | "device" | "both") and reconcile with AudioEnabled + Android SDK capabilities.
+	switch cfg.AudioRoute {
+	case "device":
+		cfg.AudioEnabled = false
+	case "both":
+		cfg.AudioEnabled = true
+	case "pc":
+		cfg.AudioEnabled = true
+	default:
+		if cfg.AudioEnabled {
+			cfg.AudioRoute = "pc"
+		} else {
+			cfg.AudioRoute = "device"
+		}
+	}
 	// Enforce Android 10 audio downgrade rule: audio forwarding requires SDK >= 30 (Android 11+).
 	if device.SDKInt > 0 && device.SDKInt < 30 {
 		cfg.AudioEnabled = false
+		cfg.AudioRoute = "device"
+	} else if cfg.AudioRoute == "both" && device.SDKInt > 0 && device.SDKInt < 33 {
+		// audio_dup=true requires Android 13 (API 33+); gracefully fall back to PC-only forwarding on Android 11-12.
+		cfg.AudioRoute = "pc"
 	}
 	if cfg.InputMode != "uhid" {
 		cfg.InputMode = "hybrid"
@@ -292,10 +319,13 @@ func (s *Session) Summary() SessionSummary {
 		Width:                s.videoWidth,
 		Height:               s.videoHeight,
 		AudioActive:          s.audioActive,
+		AudioRoute:           s.cfg.AudioRoute,
 		ScreenOff:            s.screenOffActive,
 		StayAwake:            s.cfg.StayAwake,
 		ClipboardSync:        s.cfg.ClipboardSync,
 		InputMode:            s.cfg.InputMode,
+		AppPackage:           strings.TrimPrefix(s.cfg.StartApp, "+"),
+		AppName:              s.cfg.AppName,
 		ReconnectAttempt:     s.reconnectAttempt,
 		PendingRestartFields: pending,
 	}
@@ -332,38 +362,87 @@ func (s *Session) Start(ctx context.Context) error {
 }
 
 func (s *Session) launchWithCodecFallback(ctx context.Context) (*RunningServer, error) {
-	opts := s.buildLaunchOptions(s.activeCodec)
+	opts := s.buildLaunchOptions(s.activeCodec, "")
 	srv, err := s.launcherFn(ctx, opts, s.handleServerLog)
 	if err == nil {
 		return srv, nil
 	}
+
+	// Step 1: If H.265 failed, fall back to default H.264 encoder.
 	if s.activeCodec == "h265" {
 		s.mu.Lock()
 		s.activeCodec = "h264"
 		s.mu.Unlock()
 		s.emitAlert(errs.WarnVideoFallbackH264, "", "H.265 encoder unavailable; automatically fell back to H.264")
-		opts = s.buildLaunchOptions("h264")
-		return s.launcherFn(ctx, opts, s.handleServerLog)
+		opts = s.buildLaunchOptions("h264", "")
+		if srv2, err2 := s.launcherFn(ctx, opts, s.handleServerLog); err2 == nil {
+			return srv2, nil
+		}
 	}
+
+	// Step 2: Smart encoder probing fallback — query available device H.264 encoders via list_encoders=true
+	// and try an alternate hardware (then software) encoder if the primary default encoder failed on a quirky ROM.
+	if s.adbClient != nil && s.jarPath != "" && ctx.Err() == nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		encoders, probeErr := ListVideoEncoders(probeCtx, s.adbClient, s.device.Serial, s.jarPath, s.serverVer)
+		cancel()
+		if probeErr == nil && len(encoders) > 0 {
+			var candidates []DeviceEncoder
+			for _, enc := range encoders {
+				if enc.Codec == "h264" && enc.Hardware {
+					candidates = append(candidates, enc)
+				}
+			}
+			for _, enc := range encoders {
+				if enc.Codec == "h264" && !enc.Hardware {
+					candidates = append(candidates, enc)
+				}
+			}
+			// Try up to 2 alternate encoders so we don't stall startup.
+			tried := 0
+			for _, cand := range candidates {
+				if tried >= 2 || ctx.Err() != nil {
+					break
+				}
+				tried++
+				altOpts := s.buildLaunchOptions("h264", cand.Name)
+				if srvAlt, errAlt := s.launcherFn(ctx, altOpts, s.handleServerLog); errAlt == nil {
+					s.mu.Lock()
+					s.activeCodec = "h264"
+					s.cfg.VideoEncoder = cand.Name
+					s.mu.Unlock()
+					return srvAlt, nil
+				}
+			}
+		}
+	}
+
 	return nil, err
 }
 
-func (s *Session) buildLaunchOptions(codec string) LaunchOptions {
+func (s *Session) buildLaunchOptions(codec, overrideEncoder string) LaunchOptions {
 	s.mu.RLock()
 	cfg := s.cfg
 	s.mu.RUnlock()
+	enc := cfg.VideoEncoder
+	if overrideEncoder != "" {
+		enc = overrideEncoder
+	}
 	return LaunchOptions{
 		Serial:         s.device.Serial,
 		JarPath:        s.jarPath,
 		ServerVersion:  s.serverVer,
 		VideoCodec:     codec,
+		VideoEncoder:   enc,
 		MaxSize:        cfg.MaxSize,
 		MaxFps:         cfg.MaxFps,
 		VideoBitRate:   cfg.VideoBitRate,
 		AudioEnabled:   cfg.AudioEnabled,
+		AudioDup:       cfg.AudioRoute == "both",
 		StayAwake:      cfg.StayAwake,
 		DisplayID:      cfg.DisplayID,
 		NewDisplaySpec: cfg.NewDisplaySpec,
+		StartApp:       cfg.StartApp,
 	}
 }
 

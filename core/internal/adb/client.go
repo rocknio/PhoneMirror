@@ -128,7 +128,13 @@ func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 		return customDialer(ctx, addr)
 	}
 	d := net.Dialer{Timeout: defaultTimeout}
-	return d.DialContext(ctx, "tcp", addr)
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err == nil {
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+		}
+	}
+	return conn, err
 }
 
 // SendCommand writes an ADB length-prefixed request (4 ASCII hex digits + payload).

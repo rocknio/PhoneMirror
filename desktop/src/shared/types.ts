@@ -1,4 +1,5 @@
-export type PresetId = 'low_latency' | 'balanced' | 'high_quality'
+export type PresetId = 'low_latency' | 'balanced' | 'high_quality' | 'custom'
+export type AudioRoute = 'pc' | 'device' | 'both'
 export type InputMode = 'hybrid' | 'uhid'
 export type ScreenshotMode = 'both' | 'clipboard' | 'file'
 export type LanguagePreference = 'system' | 'zh-CN' | 'en-US'
@@ -89,13 +90,17 @@ export interface SessionConfigRequest {
   maxFps: number
   videoBitRate: number
   videoCodec: 'h264' | 'h265'
+  videoEncoder?: string
   audioEnabled: boolean
+  audioRoute?: AudioRoute
   screenOff: boolean
   stayAwake: boolean
   clipboardSync: boolean
   inputMode: InputMode
   displayId?: number
   newDisplaySpec?: string
+  startApp?: string
+  appName?: string
 }
 
 export interface SessionPatch {
@@ -114,12 +119,47 @@ export interface SessionSummary {
   width: number
   height: number
   audioActive: boolean
+  audioRoute?: AudioRoute
   screenOff: boolean
   stayAwake: boolean
   clipboardSync: boolean
   inputMode: InputMode
+  appPackage?: string
+  appName?: string
   reconnectAttempt: number
   pendingRestartFields?: string[]
+}
+
+export interface QRPairSession {
+  id: string
+  serviceName: string
+  password: string
+  qrPayload: string
+  state: 'waiting' | 'pairing' | 'paired' | 'failed' | 'canceled'
+  pairedAddr?: string
+  error?: string
+  expiresAtUnixMs: number
+}
+
+export interface InstalledApp {
+  name: string
+  package: string
+  system: boolean
+}
+
+export interface DeviceEncoder {
+  codec: 'h264' | 'h265' | 'av1' | string
+  name: string
+  hardware: boolean
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string
+  latestVersion: string
+  hasUpdate: boolean
+  releaseUrl: string
+  releaseNotes?: string
+  publishedAt?: string
 }
 
 export interface CreateSessionResponse {
@@ -136,6 +176,20 @@ export interface RemoteFileEntry {
   size: number
   mode: number
   mtimeUnix: number
+}
+
+export interface MediaItem {
+  name: string
+  path: string
+  album: 'camera' | 'screenshots' | 'pictures' | 'movies' | 'download' | string
+  kind: 'image' | 'video'
+  mimeType: string
+  size: number
+  mtimeUnix: number
+  durationMs?: number
+  thumbPath?: string
+  thumbUrl: string
+  contentUrl: string
 }
 
 export interface TransferTask {
@@ -196,10 +250,18 @@ export interface WindowBoundsPref {
   height: number
 }
 
+export interface CustomQualityConfig {
+  maxSize: number // 0 = native, else e.g. 1280, 1600, 1920, 2560
+  maxFps: number // 30 | 60 | 90 | 120
+  videoBitRate: number // bps, e.g. 2_000_000 .. 24_000_000
+}
+
 export interface DevicePreference {
   alias: string
   preset: PresetId
+  customQuality?: CustomQualityConfig
   audioEnabled: boolean
+  audioRoute: AudioRoute
   volume: number
   muted: boolean
   screenOffOnMirror: boolean
@@ -208,6 +270,7 @@ export interface DevicePreference {
   inputMode: InputMode
   alwaysOnTop: boolean
   toolbarPinned: boolean
+  ghostOpacity: number // 0.25 .. 1.0
   windowBounds?: WindowBoundsPref
 }
 

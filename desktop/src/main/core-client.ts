@@ -5,7 +5,11 @@ import type {
   CreateSessionResponse,
   DaemonStatus,
   Device,
+  DeviceEncoder,
+  InstalledApp,
   MdnsDevice,
+  MediaItem,
+  QRPairSession,
   RemoteFileEntry,
   SessionConfigRequest,
   SessionPatch,
@@ -205,6 +209,18 @@ export class CoreClient {
     return this.requestJSON('POST', '/api/v1/wireless/pair', { pairAddress, code, connectAddress }, 20000)
   }
 
+  async startQRPair(): Promise<QRPairSession> {
+    return this.requestJSON('POST', '/api/v1/wireless/qr-pair')
+  }
+
+  async getQRPairStatus(id: string): Promise<QRPairSession> {
+    return this.requestJSON('GET', `/api/v1/wireless/qr-pair/${encodeURIComponent(id)}`)
+  }
+
+  async cancelQRPair(id: string): Promise<void> {
+    await this.requestJSON('DELETE', `/api/v1/wireless/qr-pair/${encodeURIComponent(id)}`)
+  }
+
   async createSession(cfg: SessionConfigRequest): Promise<CreateSessionResponse> {
     return this.requestJSON('POST', '/api/v1/sessions', cfg, 20000)
   }
@@ -239,6 +255,62 @@ export class CoreClient {
       path: res.path,
       entries: res.entries ?? []
     }
+  }
+
+  async makeDeviceDir(serial: string, remotePath: string): Promise<void> {
+    await this.requestJSON('POST', `/api/v1/devices/${encodeURIComponent(serial)}/files/mkdir`, {
+      path: remotePath
+    })
+  }
+
+  async deleteDeviceFiles(serial: string, paths: string[]): Promise<void> {
+    await this.requestJSON('POST', `/api/v1/devices/${encodeURIComponent(serial)}/files/delete`, {
+      paths
+    })
+  }
+
+  async listDeviceMedia(serial: string): Promise<MediaItem[]> {
+    const res = await this.requestJSON<{
+      items: Array<Omit<MediaItem, 'thumbUrl' | 'contentUrl'>> | null
+    }>('GET', `/api/v1/devices/${encodeURIComponent(serial)}/media`, undefined, 30000)
+    const raw = res.items ?? []
+    const base = `${this.baseUrl}/api/v1/devices/${encodeURIComponent(serial)}/media/content`
+    const tok = encodeURIComponent(this.token)
+    return raw.map((item) => {
+      const qs = `path=${encodeURIComponent(item.path)}&mtime=${item.mtimeUnix}&size=${item.size}&token=${tok}`
+      let thumbUrl = ''
+      if (item.kind === 'image') {
+        thumbUrl = `${base}?${qs}&thumb=1`
+      } else if (item.thumbPath) {
+        const tqs = `path=${encodeURIComponent(item.thumbPath)}&mtime=${item.mtimeUnix}&size=0&token=${tok}`
+        thumbUrl = `${base}?${tqs}`
+      }
+      return {
+        ...item,
+        thumbUrl,
+        contentUrl: `${base}?${qs}`
+      }
+    })
+  }
+
+  async listDeviceApps(serial: string): Promise<InstalledApp[]> {
+    const res = await this.requestJSON<{ apps: InstalledApp[] | null }>(
+      'GET',
+      `/api/v1/devices/${encodeURIComponent(serial)}/apps`,
+      undefined,
+      25000
+    )
+    return res.apps ?? []
+  }
+
+  async listDeviceEncoders(serial: string): Promise<DeviceEncoder[]> {
+    const res = await this.requestJSON<{ encoders: DeviceEncoder[] | null }>(
+      'GET',
+      `/api/v1/devices/${encodeURIComponent(serial)}/encoders`,
+      undefined,
+      20000
+    )
+    return res.encoders ?? []
   }
 
   async pullFiles(
