@@ -161,6 +161,7 @@ func TestParseTrackDevicesAndProbeMeta(t *testing.T) {
 		"34",
 		"REALSERIAL999",
 		"Physical size: 1200x2670\nOverride size: 1080x2400",
+		"Physical density: 420\nOverride density: 460",
 		"1.1.1.1 via 192.168.1.1 dev wlan0 src 192.168.1.88 uid 2000",
 		"Redmi Note 14 Pro",
 	}, "\n__PM_SEP__\n")
@@ -170,6 +171,34 @@ func TestParseTrackDevicesAndProbeMeta(t *testing.T) {
 	}
 	if meta.width != 1080 || meta.height != 2400 || meta.ipAddress != "192.168.1.88" {
 		t.Fatalf("unexpected resolution/ip: %+v", meta)
+	}
+	// An explicit display-size override also changes the effective density, so it wins over the physical one.
+	if meta.densityDpi != 460 {
+		t.Fatalf("expected override density 460, got %+v", meta)
+	}
+}
+
+func TestParseProbeOutputDensityFallbacks(t *testing.T) {
+	// Only a physical density is reported.
+	physical := parseProbeOutput("DEV1", strings.Join([]string{
+		"Xiaomi", "Redmi", "24090RA29C", "16", "36", "DEV1",
+		"Physical size: 1220x2712",
+		"Physical density: 480",
+		"", "", "", "", "", "",
+	}, "__PM_SEP__"))
+	if physical.densityDpi != 480 {
+		t.Fatalf("expected physical density 480, got %+v", physical)
+	}
+
+	// `wm density` failed entirely: density stays unknown instead of guessing.
+	unknown := parseProbeOutput("DEV1", strings.Join([]string{
+		"Xiaomi", "Redmi", "24090RA29C", "16", "36", "DEV1",
+		"Physical size: 1220x2712",
+		"Error: failed to read density",
+		"", "", "", "", "", "",
+	}, "__PM_SEP__"))
+	if unknown.densityDpi != 0 || unknown.width != 1220 || unknown.height != 2712 {
+		t.Fatalf("expected unknown density with size intact, got %+v", unknown)
 	}
 }
 
