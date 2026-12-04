@@ -1,13 +1,15 @@
-import { app, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type {
   Device,
   DevicePreference,
   GeneralConfig,
-  SessionPatch
+  SessionPatch,
+  ToolKind
 } from '../shared/types'
 import { getPreset } from '../shared/presets'
+import { buildAppDisplaySpec } from '../shared/app-display'
 import type { ClipboardBridge } from './clipboard-bridge'
 import type { ConfigStore } from './config-store'
 import { CoreAPIError, type CoreClient } from './core-client'
@@ -82,6 +84,15 @@ function assertStringArray(val: unknown, name: string): string[] {
   return val
 }
 
+const TOOL_KINDS: readonly ToolKind[] = ['files', 'apps', 'media']
+
+function assertToolKind(val: unknown): ToolKind {
+  if (typeof val !== 'string' || !(TOOL_KINDS as readonly string[]).includes(val)) {
+    throw new Error('Invalid IPC argument: kind must be one of files, apps, media')
+  }
+  return val as ToolKind
+}
+
 export function registerIPCHandlers(deps: IPCHandlerDeps): void {
   const { coreClient, configStore, windowManager, trayManager, clipboardBridge, openMirrorForDevice } = deps
   const allowedScreenshotFiles = new Set<string>()
@@ -144,10 +155,10 @@ export function registerIPCHandlers(deps: IPCHandlerDeps): void {
         stayAwake: pref.stayAwake,
         clipboardSync: wasClipSync,
         inputMode: pref.inputMode,
-        ...(boot.session.appPackage
-          ? {
-              newDisplaySpec: '720x1280/280',
-              startApp: `+${boot.session.appPackage}`,
+          ...(boot.session.appPackage
+            ? {
+                newDisplaySpec: buildAppDisplaySpec(device),
+                startApp: `+${boot.session.appPackage}`,
               appName: boot.session.appName || boot.session.appPackage
             }
           : {})
@@ -341,6 +352,30 @@ export function registerIPCHandlers(deps: IPCHandlerDeps): void {
 
   handle('mirror:close', (_event, rawSessionId: string) => {
     windowManager.closeMirrorWindow(assertNonEmptyString(rawSessionId, 'sessionId'))
+  })
+
+  handle('mirror:minimize', (_event, rawSessionId: string) => {
+    windowManager.minimizeMirrorWindow(assertNonEmptyString(rawSessionId, 'sessionId'))
+  })
+
+  handle('mirror:toggle-zoom', (_event, rawSessionId: string) => ({
+    zoomed: windowManager.toggleMirrorZoom(assertNonEmptyString(rawSessionId, 'sessionId'))
+  }))
+
+  handle('mirror:is-zoomed', (_event, rawSessionId: string) => ({
+    zoomed: windowManager.isMirrorZoomed(assertNonEmptyString(rawSessionId, 'sessionId'))
+  }))
+
+  handle('tool:open', (_event, rawKind: string, rawSerial: string) => {
+    windowManager.openToolWindow(
+      assertToolKind(rawKind),
+      assertNonEmptyString(rawSerial, 'serial')
+    )
+  })
+
+  // Tool windows close themselves through this (e.g. the app launcher after launching an app).
+  handle('window:close', (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.close()
   })
 
   handle('mirror:video-resized', (_event, rawSessionId: string, rawW: number, rawH: number) => {

@@ -7,21 +7,18 @@ import type {
   DaemonStatus,
   Device,
   GeneralConfig,
-  InstalledApp,
   MdnsDevice,
   PresetId,
-  TransferTask
+  ToolKind
 } from '../../shared/types'
-import { formatDeviceDisplayName } from '../../shared/device-display'
-import { AppLauncherDrawer } from '../components/AppLauncherDrawer'
+import { AppTitleBar } from '../components/AppTitleBar'
 import { DeviceCard } from '../components/DeviceCard'
-import { FileBrowserDrawer } from '../components/FileBrowserDrawer'
-import { MediaGalleryModal } from '../components/MediaGalleryModal'
 import { RomPermissionGuide } from '../components/RomPermissionGuide'
 import { SettingsDrawer } from '../components/SettingsDrawer'
 import { ShortcutsModal } from '../components/ShortcutsModal'
 import { TransferToast } from '../components/TransferToast'
 import { WirelessPairModal } from '../components/WirelessPairModal'
+import { useTransferTasks } from '../components/useTransferTasks'
 import type { I18nKey, LocaleCode } from '../i18n'
 import { translate } from '../i18n'
 import { detectHevcHardwareSupport } from '../media/video-decoder'
@@ -51,46 +48,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [unauthGuideOpen, setUnauthGuideOpen] = useState(false)
-  const [fileBrowserDevice, setFileBrowserDevice] = useState<Device | null>(null)
-  const [appLauncherDevice, setAppLauncherDevice] = useState<Device | null>(null)
-  const [mediaGalleryDevice, setMediaGalleryDevice] = useState<Device | null>(null)
-  const [tasks, setTasks] = useState<TransferTask[]>([])
 
   const hevcPromiseRef = useRef<Promise<boolean> | null>(null)
   const mountedRef = useRef(true)
-  const taskCleanupTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
-
-  const upsertTask = useCallback((task: TransferTask) => {
-    setTasks((prev) => {
-      const idx = prev.findIndex((x) => x.taskId === task.taskId)
-      if (idx >= 0) {
-        const copy = prev.slice()
-        copy[idx] = task
-        return copy
-      }
-      return [...prev.slice(-3), task]
-    })
-    if (task.state === 'completed' || task.state === 'canceled') {
-      const prevTimer = taskCleanupTimers.current.get(task.taskId)
-      if (prevTimer) clearTimeout(prevTimer)
-      const timer = setTimeout(() => {
-        taskCleanupTimers.current.delete(task.taskId)
-        setTasks((curr) => curr.filter((x) => x.taskId !== task.taskId))
-      }, 4500)
-      taskCleanupTimers.current.set(task.taskId, timer)
-    }
-  }, [])
-
-  const dismissTask = useCallback((taskId: string) => {
-    const prevTimer = taskCleanupTimers.current.get(taskId)
-    if (prevTimer) {
-      clearTimeout(prevTimer)
-      taskCleanupTimers.current.delete(taskId)
-    }
-    setTasks((curr) => curr.filter((x) => x.taskId !== taskId))
-  }, [])
+  const { tasks, upsertTask, dismissTask } = useTransferTasks(4500)
 
   const t = (key: I18nKey) => translate(locale, key)
+
+  const openTool = useCallback((kind: ToolKind, device: Device) => {
+    void window.phoneMirror.openToolWindow(kind, device.serial)
+  }, [])
 
   const setKeyBusy = useCallback((key: string, busy: boolean) => {
     if (!mountedRef.current) return
@@ -153,10 +120,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
     })
     return () => {
       mountedRef.current = false
-      for (const timer of taskCleanupTimers.current.values()) {
-        clearTimeout(timer)
-      }
-      taskCleanupTimers.current.clear()
       unsubDevices()
       unsubCore()
       unsubTransfer()
@@ -167,14 +130,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = platform === 'darwin' ? e.metaKey : e.ctrlKey
-      const anyOverlay =
-        pairModalOpen ||
-        settingsOpen ||
-        helpOpen ||
-        unauthGuideOpen ||
-        Boolean(fileBrowserDevice) ||
-        Boolean(appLauncherDevice) ||
-        Boolean(mediaGalleryDevice)
+      const anyOverlay = pairModalOpen || settingsOpen || helpOpen || unauthGuideOpen
       if (anyOverlay) return
 
       const tag = (e.target as HTMLElement | null)?.tagName
@@ -193,7 +149,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [platform, pairModalOpen, settingsOpen, helpOpen, unauthGuideOpen, fileBrowserDevice, appLauncherDevice, mediaGalleryDevice, refresh])
+  }, [platform, pairModalOpen, settingsOpen, helpOpen, unauthGuideOpen, refresh])
 
   const handleUpdateGeneral = async (patch: Partial<GeneralConfig>) => {
     await onUpdateGeneral(patch)
@@ -294,11 +250,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
     await window.phoneMirror.updateDevicePref(deviceKey, { alias })
   }
 
-  const handleLaunchApp = async (device: Device, app: InstalledApp) => {
-    const hevcSupported = await (hevcPromiseRef.current ?? detectHevcHardwareSupport())
-    await window.phoneMirror.openAppWindow(device.serial, app.package, app.name, hevcSupported)
-  }
-
   const adbSourceTooltip = (): string => {
     const src = adbStatus?.source
     if (src === 'existing') return t('adb.source.existing')
@@ -310,75 +261,74 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   return (
     <div className="flex h-full flex-col bg-pm-bg text-pm-text">
-      {/* Precision single-row desktop titlebar aligned with macOS traffic lights */}
-      <header
-        className={`pm-drag-region flex h-12 shrink-0 items-center justify-between border-b border-pm-border bg-pm-surface/90 px-4 backdrop-blur ${
-          platform === 'darwin' ? 'pl-20' : ''
-        }`}
-      >
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-sm font-semibold tracking-tight text-pm-text">{t('app.name')}</h1>
-          <span
-            role="status"
-            aria-live="polite"
-            title={adbSourceTooltip()}
-            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-              adbStatus?.connected
-                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-            }`}
-          >
+      <AppTitleBar
+        platform={platform}
+        leading={
+          <>
+            <h1 className="text-sm font-semibold tracking-tight text-pm-text">{t('app.name')}</h1>
             <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                adbStatus?.connected ? 'bg-emerald-500' : 'bg-rose-500'
+              role="status"
+              aria-live="polite"
+              title={adbSourceTooltip()}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                adbStatus?.connected
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
               }`}
-              aria-hidden="true"
-            />
-            {adbStatus?.connected ? t('adb.connected') : t('adb.disconnected')}
-          </span>
-        </div>
-
-        <div className="pm-no-drag flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void refresh(true)}
-            className="pm-focus-ring rounded-lg border border-pm-border p-1.5 text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text active:scale-95"
-            title={`${t('nav.refresh')} (${platform === 'darwin' ? '⌘R' : 'Ctrl+R'})`}
-            aria-label={t('nav.refresh')}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setInitialPairAddr(undefined)
-              setPairModalOpen(true)
-            }}
-            className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-pm-border px-2.5 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text active:scale-[0.98]"
-          >
-            <Wifi className="h-3.5 w-3.5 text-pm-accent" aria-hidden="true" />
-            {t('nav.wirelessPair')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setHelpOpen(true)}
-            className="pm-focus-ring rounded-lg border border-pm-border p-1.5 text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text active:scale-95"
-            title={`${t('nav.help')} (?)`}
-            aria-label={t('nav.help')}
-          >
-            <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-pm-border px-2.5 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text active:scale-[0.98]"
-            title={`${t('nav.settings')} (${platform === 'darwin' ? '⌘,' : 'Ctrl+,'})`}
-          >
-            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-            {t('nav.settings')}
-          </button>
-        </div>
-      </header>
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  adbStatus?.connected ? 'bg-emerald-500' : 'bg-rose-500'
+                }`}
+                aria-hidden="true"
+              />
+              {adbStatus?.connected ? t('adb.connected') : t('adb.disconnected')}
+            </span>
+          </>
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => void refresh(true)}
+              className="pm-focus-ring rounded-lg border border-pm-border p-1.5 text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text active:scale-95"
+              title={`${t('nav.refresh')} (${platform === 'darwin' ? '⌘R' : 'Ctrl+R'})`}
+              aria-label={t('nav.refresh')}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setInitialPairAddr(undefined)
+                setPairModalOpen(true)
+              }}
+              className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-pm-border px-2.5 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text active:scale-[0.98]"
+            >
+              <Wifi className="h-3.5 w-3.5 text-pm-accent" aria-hidden="true" />
+              {t('nav.wirelessPair')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              className="pm-focus-ring rounded-lg border border-pm-border p-1.5 text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text active:scale-95"
+              title={`${t('nav.help')} (?)`}
+              aria-label={t('nav.help')}
+            >
+              <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg border border-pm-border px-2.5 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text active:scale-[0.98]"
+              title={`${t('nav.settings')} (${platform === 'darwin' ? '⌘,' : 'Ctrl+,'})`}
+            >
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('nav.settings')}
+            </button>
+          </>
+        }
+      />
 
       <main className="flex flex-1 flex-col overflow-y-auto p-5">
         <div className="flex-1 space-y-6">
@@ -448,9 +398,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     pref={getDevicePref(dev.deviceKey)}
                     busy={busyKeys.has(dev.serial)}
                     onMirror={handleMirror}
-                    onOpenMedia={(d) => setMediaGalleryDevice(d)}
-                    onOpenApps={(d) => setAppLauncherDevice(d)}
-                    onOpenFiles={(d) => setFileBrowserDevice(d)}
+                    onOpenMedia={(d) => openTool('media', d)}
+                    onOpenApps={(d) => openTool('apps', d)}
+                    onOpenFiles={(d) => openTool('files', d)}
                     onSwitchWifi={handleSwitchWifi}
                     onDisconnectWifi={handleDisconnectWifi}
                     onPresetChange={handlePresetChange}
@@ -542,6 +492,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       <WirelessPairModal
         locale={locale}
+        platform={platform}
         open={pairModalOpen}
         initialPairAddress={initialPairAddr}
         onClose={() => setPairModalOpen(false)}
@@ -558,73 +509,28 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       <SettingsDrawer
         locale={locale}
+        platform={platform}
         open={settingsOpen}
         general={config.general}
         onClose={() => setSettingsOpen(false)}
         onUpdate={handleUpdateGeneral}
       />
 
-      <ShortcutsModal locale={locale} open={helpOpen} onClose={() => setHelpOpen(false)} />
+      <ShortcutsModal
+        locale={locale}
+        platform={platform}
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+      />
 
       {unauthGuideOpen && (
         <RomPermissionGuide
           locale={locale}
+          platform={platform}
           mode="unauthorized"
           onClose={() => setUnauthGuideOpen(false)}
         />
       )}
-
-      <MediaGalleryModal
-        locale={locale}
-        open={Boolean(mediaGalleryDevice)}
-        serial={mediaGalleryDevice?.serial ?? ''}
-        deviceTitle={
-          mediaGalleryDevice
-            ? formatDeviceDisplayName(
-                mediaGalleryDevice,
-                getDevicePref(mediaGalleryDevice.deviceKey).alias
-              )
-            : ''
-        }
-        onClose={() => setMediaGalleryDevice(null)}
-        onTaskStarted={upsertTask}
-      />
-
-      <AppLauncherDrawer
-        locale={locale}
-        open={Boolean(appLauncherDevice)}
-        serial={appLauncherDevice?.serial ?? ''}
-        deviceTitle={
-          appLauncherDevice
-            ? formatDeviceDisplayName(
-                appLauncherDevice,
-                getDevicePref(appLauncherDevice.deviceKey).alias
-              )
-            : ''
-        }
-        onClose={() => setAppLauncherDevice(null)}
-        onLaunchApp={async (app) => {
-          if (appLauncherDevice) {
-            await handleLaunchApp(appLauncherDevice, app)
-          }
-        }}
-      />
-
-      <FileBrowserDrawer
-        locale={locale}
-        open={Boolean(fileBrowserDevice)}
-        serial={fileBrowserDevice?.serial ?? ''}
-        deviceTitle={
-          fileBrowserDevice
-            ? formatDeviceDisplayName(
-                fileBrowserDevice,
-                getDevicePref(fileBrowserDevice.deviceKey).alias
-              )
-            : ''
-        }
-        onClose={() => setFileBrowserDevice(null)}
-        onTaskStarted={upsertTask}
-      />
 
       <TransferToast
         locale={locale}

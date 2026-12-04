@@ -11,6 +11,7 @@ import {
   computeRotatedBounds,
   computeToolbarPinBounds,
   computeWindowSizeForVideo,
+  computeZoomBounds,
   constrainResizeBounds,
   MIRROR_PINNED_TOOLBAR_WIDTH,
   MIRROR_TITLEBAR_HEIGHT
@@ -97,6 +98,59 @@ describe('mirror window aspect-ratio lock & rotation geometry', () => {
     const bottomProposed = { x: 200, y: 1060, width: 420, height: 960 }
     const clamped = constrainResizeBounds(curr, bottomProposed, 1080, 2400, false, workArea, 'bottom-right')
     expect(clamped.y).toBeLessThan(workArea.y + workArea.height - 60)
+  })
+})
+
+describe('mirror window zoom (aspect-locked maximize) geometry', () => {
+  const workArea = { x: 0, y: 0, width: 1920, height: 1080 }
+
+  it('fits a portrait phone to the workArea height and centers it horizontally without distortion', () => {
+    const zoomed = computeZoomBounds(1080, 2400, false, workArea)
+
+    const canvasW = zoomed.width
+    const canvasH = zoomed.height - MIRROR_TITLEBAR_HEIGHT
+    expect(canvasW / canvasH).toBeCloseTo(1080 / 2400, 3)
+    // Height-limited: uses the full workArea height (within rounding) ...
+    expect(zoomed.height).toBeLessThanOrEqual(workArea.height)
+    expect(zoomed.height).toBeGreaterThanOrEqual(workArea.height - 2)
+    // ... and is centered.
+    expect(zoomed.y).toBeGreaterThanOrEqual(0)
+    expect(Math.abs(zoomed.x + zoomed.width / 2 - workArea.width / 2)).toBeLessThanOrEqual(1)
+  })
+
+  it('fits a landscape phone to the workArea width and centers it vertically', () => {
+    const zoomed = computeZoomBounds(2400, 1080, false, workArea)
+
+    const canvasH = zoomed.height - MIRROR_TITLEBAR_HEIGHT
+    expect(zoomed.width / canvasH).toBeCloseTo(2400 / 1080, 3)
+    expect(zoomed.width).toBeLessThanOrEqual(workArea.width)
+    expect(zoomed.width).toBeGreaterThanOrEqual(workArea.width - 2)
+    expect(zoomed.x).toBe(0)
+    expect(Math.abs(zoomed.y + zoomed.height / 2 - workArea.height / 2)).toBeLessThanOrEqual(1)
+  })
+
+  it('adds the pinned toolbar rail outside the canvas ratio', () => {
+    const zoomed = computeZoomBounds(1080, 2400, true, workArea)
+    const canvasW = zoomed.width - MIRROR_PINNED_TOOLBAR_WIDTH
+    const canvasH = zoomed.height - MIRROR_TITLEBAR_HEIGHT
+    expect(canvasW / canvasH).toBeCloseTo(1080 / 2400, 3)
+    expect(zoomed.x + zoomed.width).toBeLessThanOrEqual(workArea.width)
+  })
+
+  it('centers within a secondary display workArea that does not start at the origin', () => {
+    const secondary = { x: 1440, y: 100, width: 1600, height: 900 }
+    const zoomed = computeZoomBounds(1080, 2400, false, secondary)
+
+    expect(zoomed.x).toBeGreaterThanOrEqual(secondary.x)
+    expect(zoomed.y).toBeGreaterThanOrEqual(secondary.y)
+    expect(zoomed.x + zoomed.width).toBeLessThanOrEqual(secondary.x + secondary.width)
+    expect(zoomed.y + zoomed.height).toBeLessThanOrEqual(secondary.y + secondary.height)
+    expect(Math.abs(zoomed.x + zoomed.width / 2 - (secondary.x + secondary.width / 2))).toBeLessThanOrEqual(1)
+  })
+
+  it('leaves the default 92% workArea cap untouched for normal (non-zoomed) sizing', () => {
+    const capped = computeWindowSizeForVideo(1080, 2400, 5000, false, workArea)
+    expect(capped.height).toBeLessThanOrEqual(Math.floor(workArea.height * 0.92))
   })
 })
 

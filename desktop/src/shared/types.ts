@@ -59,6 +59,8 @@ export interface Device {
   audioSupported: boolean
   width?: number
   height?: number
+  /** Effective display density in dpi (override > physical); absent when the device could not report it. */
+  densityDpi?: number
   ipAddress?: string
   transportId?: string
   connectionTypes?: Array<'usb' | 'wifi'>
@@ -290,6 +292,9 @@ export interface MirrorBootstrap {
   general: GeneralConfig
   platform: NodeJS.Platform
 }
+
+/** Auxiliary tool windows opened for a device (each one is a singleton per kind + serial). */
+export type ToolKind = 'files' | 'apps' | 'media'
 
 export interface ScreenshotResult {
   copiedToClipboard: boolean

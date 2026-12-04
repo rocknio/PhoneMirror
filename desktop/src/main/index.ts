@@ -2,6 +2,7 @@ import { app, clipboard, nativeTheme, session } from 'electron'
 import path from 'node:path'
 import type { ControlEvent, Device } from '../shared/types'
 import { getPreset } from '../shared/presets'
+import { buildAppDisplaySpec } from '../shared/app-display'
 import { ClipboardBridge } from './clipboard-bridge'
 import { ConfigStore } from './config-store'
 import { CoreClient } from './core-client'
@@ -134,7 +135,9 @@ function bootstrap(): void {
           inputMode: pref.inputMode,
           ...(appPkg
             ? {
-                newDisplaySpec: appOptions?.displaySpec || '720x1280/280',
+                // The virtual display mirrors the phone's own screen (resolution + density) so apps look
+                // exactly as on the device; a caller-provided spec still wins for explicit overrides.
+                newDisplaySpec: appOptions?.displaySpec || buildAppDisplaySpec(device),
                 startApp: `+${appPkg}`,
                 appName: appOptions?.appName || appPkg
               }

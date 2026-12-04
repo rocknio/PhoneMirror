@@ -31,6 +31,9 @@ export const DEFAULT_MIRROR_CHROME: MirrorChrome = {
   pinnedToolbarWidth: MIRROR_PINNED_TOOLBAR_WIDTH
 }
 
+// Share of the display workArea a normal mirror window may take up; zoomed windows fill it entirely.
+export const DEFAULT_WORK_AREA_FILL = 0.92
+
 /**
  * Computes exact content window size from target canvas height and video aspect ratio with zero black bars.
  */
@@ -40,7 +43,8 @@ export function computeWindowSizeForVideo(
   preferredCanvasHeight: number,
   toolbarPinned: boolean,
   workArea: Rect,
-  chrome: MirrorChrome = DEFAULT_MIRROR_CHROME
+  chrome: MirrorChrome = DEFAULT_MIRROR_CHROME,
+  workAreaFill: number = DEFAULT_WORK_AREA_FILL
 ): { width: number; height: number; canvasWidth: number; canvasHeight: number } {
   const safeVW = Math.max(1, videoWidth)
   const safeVH = Math.max(1, videoHeight)
@@ -49,8 +53,8 @@ export function computeWindowSizeForVideo(
   const extraW = toolbarPinned ? chrome.pinnedToolbarWidth : 0
   const extraH = chrome.titleBarHeight
 
-  const maxOuterW = Math.max(MIRROR_MIN_CANVAS_WIDTH + extraW, Math.floor(workArea.width * 0.92))
-  const maxOuterH = Math.max(260 + extraH, Math.floor(workArea.height * 0.92))
+  const maxOuterW = Math.max(MIRROR_MIN_CANVAS_WIDTH + extraW, Math.floor(workArea.width * workAreaFill))
+  const maxOuterH = Math.max(260 + extraH, Math.floor(workArea.height * workAreaFill))
   const maxCanvasW = maxOuterW - extraW
   const maxCanvasH = maxOuterH - extraH
 
@@ -208,6 +212,36 @@ export function computeRotatedBounds(
 
   x = Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - fitted.width))
   y = Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - fitted.height))
+
+  return { x, y, width: fitted.width, height: fitted.height }
+}
+
+/**
+ * Computes the largest aspect-locked window bounds that fill workArea, centered — the target for the
+ * caption "zoom" button on platforms without native zoom (Windows), so the canvas scales up without
+ * black bars or distortion.
+ */
+export function computeZoomBounds(
+  videoWidth: number,
+  videoHeight: number,
+  toolbarPinned: boolean,
+  workArea: Rect,
+  chrome: MirrorChrome = DEFAULT_MIRROR_CHROME
+): Rect {
+  const extraH = chrome.titleBarHeight
+
+  const fitted = computeWindowSizeForVideo(
+    videoWidth,
+    videoHeight,
+    workArea.height - extraH,
+    toolbarPinned,
+    workArea,
+    chrome,
+    1
+  )
+
+  const x = Math.round(workArea.x + (workArea.width - fitted.width) / 2)
+  const y = Math.round(workArea.y + (workArea.height - fitted.height) / 2)
 
   return { x, y, width: fitted.width, height: fitted.height }
 }

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, ArrowUpToLine, Loader2, RefreshCw, Usb, Wifi, X } from 'lucide-react'
+import { AlertCircle, ArrowUpToLine, Loader2, RefreshCw, Usb, Wifi } from 'lucide-react'
 import { formatMirrorTitle, getDeviceBrand, getDeviceModelText } from '../../shared/device-display'
+import { usesCustomCaptionButtons } from '../../shared/window-chrome'
+import { MIRROR_TITLEBAR_HEIGHT } from '../../shared/window-geometry'
 import {
   ACTION_CMD_APP_SWITCH,
   ACTION_CMD_BACK,
@@ -21,31 +23,30 @@ import {
 import type {
   AppConfig,
   InputMode,
-  InstalledApp,
   MirrorBootstrap,
   ScreenshotResult,
   SessionState,
-  TransferTask
+  ToolKind
 } from '../../shared/types'
-import { AppLauncherDrawer } from '../components/AppLauncherDrawer'
-import { FileBrowserDrawer } from '../components/FileBrowserDrawer'
 import { FloatingToolbar } from '../components/FloatingToolbar'
-import { MediaGalleryModal } from '../components/MediaGalleryModal'
 import { RomPermissionGuide } from '../components/RomPermissionGuide'
 import { TransferToast } from '../components/TransferToast'
+import { useTransferTasks } from '../components/useTransferTasks'
+import { WindowsCaptionButtons } from '../components/WindowsCaptionButtons'
 import type { I18nKey, LocaleCode } from '../i18n'
 import { translate } from '../i18n'
 import { MirrorInputController } from '../input/controller'
 import { OpusAudioPlayer } from '../media/audio-player'
-import { detectHevcHardwareSupport, VideoPipeline } from '../media/video-decoder'
+import { VideoPipeline } from '../media/video-decoder'
 
 interface MirrorWindowProps {
   sessionId: string
   locale: LocaleCode
+  platform: NodeJS.Platform
   config: AppConfig
 }
 
-export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, config }) => {
+export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, platform, config }) => {
   const [bootstrap, setBootstrap] = useState<MirrorBootstrap | null>(null)
   const [activeSessionId, setActiveSessionId] = useState<string>(sessionId)
   const [wsUrl, setWsUrl] = useState<string>('')
@@ -62,14 +63,14 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
   const [clipboardSync, setClipboardSync] = useState(true)
   const [inputMode, setInputMode] = useState<InputMode>('hybrid')
   const [dragKind, setDragKind] = useState<'none' | 'apk' | 'any'>('none')
-  const [tasks, setTasks] = useState<TransferTask[]>([])
   const [screenshotNotice, setScreenshotNotice] = useState<ScreenshotResult | null>(null)
   const [romGuideVendor, setRomGuideVendor] = useState<string | null>(null)
-  const [fileBrowserOpen, setFileBrowserOpen] = useState(false)
-  const [mediaGalleryOpen, setMediaGalleryOpen] = useState(false)
-  const [appLauncherOpen, setAppLauncherOpen] = useState(false)
   const [ghostMode, setGhostMode] = useState(false)
   const [ghostOpacity, setGhostOpacity] = useState(0.65)
+  // Aspect-locked zoom state mirrored from the main process for the Windows caption button glyph
+  // (macOS keeps its native green button disabled, see mirrorWindowChrome).
+  const [zoomed, setZoomed] = useState(false)
+  const { tasks, upsertTask, dismissTask } = useTransferTasks()
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const imeProxyRef = useRef<HTMLTextAreaElement | null>(null)
@@ -88,17 +89,25 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
     windowFocused: true
   })
   const screenshotTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const taskCleanupTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const hevcFallbackTriggered = useRef(false)
   const overlayOpenRef = useRef(false)
 
   useEffect(() => {
-    overlayOpenRef.current =
-      fileBrowserOpen || mediaGalleryOpen || appLauncherOpen || Boolean(romGuideVendor)
+    overlayOpenRef.current = Boolean(romGuideVendor)
     if (overlayOpenRef.current) {
       inputRef.current?.releaseAll()
     }
-  }, [fileBrowserOpen, mediaGalleryOpen, appLauncherOpen, romGuideVendor])
+  }, [romGuideVendor])
+
+  // Tool windows (files / apps / media) are separate OS windows, so only the in-page ROM guide counts as an overlay here.
+  const openTool = useCallback(
+    (kind: ToolKind) => {
+      if (bootstrap) {
+        void window.phoneMirror.openToolWindow(kind, bootstrap.serial)
+      }
+    },
+    [bootstrap]
+  )
 
   const t = (key: I18nKey) => translate(locale, key)
 
@@ -140,43 +149,16 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
     imeProxyRef.current?.focus({ preventScroll: true })
   }, [])
 
-  const upsertTask = useCallback((task: TransferTask) => {
-    setTasks((prev) => {
-      const idx = prev.findIndex((x) => x.taskId === task.taskId)
-      if (idx >= 0) {
-        const copy = prev.slice()
-        copy[idx] = task
-        return copy
-      }
-      return [...prev.slice(-3), task]
-    })
-    if (task.state === 'completed' || task.state === 'canceled') {
-      const prevTimer = taskCleanupTimers.current.get(task.taskId)
-      if (prevTimer) clearTimeout(prevTimer)
-      const timer = setTimeout(() => {
-        taskCleanupTimers.current.delete(task.taskId)
-        setTasks((curr) => curr.filter((x) => x.taskId !== task.taskId))
-      }, 3500)
-      taskCleanupTimers.current.set(task.taskId, timer)
-    }
-  }, [])
-
-  const dismissTask = useCallback((taskId: string) => {
-    const prevTimer = taskCleanupTimers.current.get(taskId)
-    if (prevTimer) {
-      clearTimeout(prevTimer)
-      taskCleanupTimers.current.delete(taskId)
-    }
-    setTasks((curr) => curr.filter((x) => x.taskId !== taskId))
-  }, [])
+  useEffect(() => {
+    if (!usesCustomCaptionButtons(platform)) return
+    const sessionIdNow = activeSessionIdRef.current
+    void window.phoneMirror.isMirrorZoomed(sessionIdNow).then((res) => setZoomed(res.zoomed)).catch(() => {})
+    return window.phoneMirror.onWindowZoomChanged(({ zoomed: next }) => setZoomed(next))
+  }, [platform])
 
   useEffect(() => {
     return () => {
       if (screenshotTimer.current) clearTimeout(screenshotTimer.current)
-      for (const timer of taskCleanupTimers.current.values()) {
-        clearTimeout(timer)
-      }
-      taskCleanupTimers.current.clear()
     }
   }, [])
 
@@ -679,12 +661,6 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
     void window.phoneMirror.setGhostOpacity(activeSessionIdRef.current, val)
   }
 
-  const handleLaunchApp = async (app: InstalledApp) => {
-    if (!bootstrap) return
-    const hevcSupported = await detectHevcHardwareSupport()
-    await window.phoneMirror.openAppWindow(bootstrap.serial, app.package, app.name, hevcSupported)
-  }
-
   const handleToggleMute = () => {
     if (!bootstrap) return
     if (muted || volume === 0) {
@@ -725,8 +701,13 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
       onDragLeave={handleDragLeave}
       onDrop={(e) => void handleDrop(e)}
     >
-      {/* Ultra-slim 28px frameless title bar */}
-      <div className="pm-drag-region flex h-[28px] shrink-0 items-center justify-between border-b border-white/10 bg-[#0d111a] px-2.5 text-[11px] text-slate-300">
+      {/* Ultra-slim 28px title bar. macOS: native traffic lights on the left, so the bar only pads for them.
+          Windows: frameless, so the renderer draws Win11 caption buttons flush against the right edge. */}
+      <div
+        className={`pm-drag-region flex h-[28px] shrink-0 items-center justify-between border-b border-white/10 bg-[#0d111a] text-[11px] text-slate-300 ${
+          platform === 'darwin' ? 'pl-20 pr-2.5' : 'pl-2.5'
+        }`}
+      >
         <div className="flex min-w-0 items-center gap-1.5">
           {isWifi ? (
             <Wifi className="h-3 w-3 shrink-0 text-violet-400" aria-hidden="true" />
@@ -749,7 +730,7 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
           )}
         </div>
 
-        <div className="pm-no-drag flex items-center gap-1">
+        <div className="pm-no-drag flex h-full items-center gap-1">
           <button
             type="button"
             title={t('mirror.toolbar.alwaysOnTop')}
@@ -762,15 +743,15 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
           >
             <ArrowUpToLine className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            title={t('nav.close')}
-            aria-label={t('nav.close')}
-            onClick={() => void window.phoneMirror.closeMirror(activeSessionIdRef.current)}
-            className="pm-focus-ring rounded p-1 text-slate-400 transition-colors hover:bg-rose-600 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+          {usesCustomCaptionButtons(platform) && (
+            <WindowsCaptionButtons
+              locale={locale}
+              zoomed={zoomed}
+              onMinimize={() => void window.phoneMirror.minimizeMirror(activeSessionIdRef.current)}
+              onToggleZoom={() => void window.phoneMirror.toggleMirrorZoom(activeSessionIdRef.current)}
+              onClose={() => void window.phoneMirror.closeMirror(activeSessionIdRef.current)}
+            />
+          )}
         </div>
       </div>
 
@@ -926,9 +907,9 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
           onRotate={() => sendBinary(encodeActionCmd(ACTION_CMD_ROTATE))}
           onToggleClipboardSync={() => void toggleClipboardSync()}
           onToggleInputMode={() => void toggleInputMode()}
-          onOpenFiles={() => setFileBrowserOpen(true)}
-          onOpenMedia={() => setMediaGalleryOpen(true)}
-          onOpenApps={() => setAppLauncherOpen(true)}
+          onOpenFiles={() => openTool('files')}
+          onOpenMedia={() => openTool('media')}
+          onOpenApps={() => openTool('apps')}
           onToggleGhostMode={() => void toggleGhostMode()}
           onGhostOpacityChange={handleGhostOpacityChange}
         />
@@ -960,42 +941,11 @@ export const MirrorWindow: React.FC<MirrorWindowProps> = ({ sessionId, locale, c
       {romGuideVendor && (
         <RomPermissionGuide
           locale={locale}
+          platform={platform}
           mode="rom"
           vendor={romGuideVendor}
+          hostTitleBarHeight={MIRROR_TITLEBAR_HEIGHT}
           onClose={() => setRomGuideVendor(null)}
-        />
-      )}
-
-      {bootstrap && (
-        <MediaGalleryModal
-          locale={locale}
-          open={mediaGalleryOpen}
-          serial={bootstrap.serial}
-          deviceTitle={baseDeviceTitle}
-          onClose={() => setMediaGalleryOpen(false)}
-          onTaskStarted={upsertTask}
-        />
-      )}
-
-      {bootstrap && (
-        <AppLauncherDrawer
-          locale={locale}
-          open={appLauncherOpen}
-          serial={bootstrap.serial}
-          deviceTitle={baseDeviceTitle}
-          onClose={() => setAppLauncherOpen(false)}
-          onLaunchApp={handleLaunchApp}
-        />
-      )}
-
-      {bootstrap && (
-        <FileBrowserDrawer
-          locale={locale}
-          open={fileBrowserOpen}
-          serial={bootstrap.serial}
-          deviceTitle={deviceTitle}
-          onClose={() => setFileBrowserOpen(false)}
-          onTaskStarted={upsertTask}
         />
       )}
     </div>
