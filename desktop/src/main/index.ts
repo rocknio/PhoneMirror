@@ -1,8 +1,9 @@
-import { app, clipboard, nativeTheme, session } from 'electron'
+import { app, clipboard, Menu, nativeTheme, session } from 'electron'
 import path from 'node:path'
 import type { ControlEvent, Device } from '../shared/types'
 import { getPreset } from '../shared/presets'
 import { buildAppDisplaySpec } from '../shared/app-display'
+import { keepsApplicationMenu } from '../shared/window-chrome'
 import { ClipboardBridge } from './clipboard-bridge'
 import { ConfigStore } from './config-store'
 import { CoreClient } from './core-client'
@@ -41,6 +42,10 @@ function bootstrap(): void {
   })
 
   app.whenReady().then(async () => {
+    if (!keepsApplicationMenu(process.platform, app.isPackaged)) {
+      Menu.setApplicationMenu(null)
+    }
+
     // Inject deduplicated CSP headers on HTTP responses (dev Vite server & any HTTP requests);
     // production file:// HTML additionally embeds <meta http-equiv="Content-Security-Policy"> at build time (R2DM-002).
     const csp = process.env['ELECTRON_RENDERER_URL'] ? DEV_CSP : PRODUCTION_CSP

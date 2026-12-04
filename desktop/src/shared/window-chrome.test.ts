@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { appWindowChrome, mirrorWindowChrome, TOOL_WINDOW_SIZES, usesCustomCaptionButtons } from './window-chrome'
+import {
+  appWindowChrome,
+  keepsApplicationMenu,
+  mirrorWindowChrome,
+  TOOL_WINDOW_SIZES,
+  usesCustomCaptionButtons
+} from './window-chrome'
 
 describe('platform-native window chrome', () => {
   it('gives macOS mirror windows native traffic lights while keeping fullscreen and zoom off', () => {
@@ -32,8 +38,18 @@ describe('platform-native window chrome', () => {
       trafficLightPosition: { x: 14, y: 14 },
       vibrancy: 'sidebar'
     })
-    expect(appWindowChrome('win32')).toEqual({ backgroundMaterial: 'mica' })
+    // The menu bar stays hidden until Alt is pressed; see `keepsApplicationMenu` for when one exists at all.
+    expect(appWindowChrome('win32')).toEqual({ backgroundMaterial: 'mica', autoHideMenuBar: true })
     expect(appWindowChrome('linux')).toEqual({})
+  })
+
+  it('drops the application menu from packaged Windows builds, but keeps it for macOS and for dev', () => {
+    // macOS needs the system menu bar: it also routes Cmd+C/V.
+    expect(keepsApplicationMenu('darwin', true)).toBe(true)
+    expect(keepsApplicationMenu('darwin', false)).toBe(true)
+    // Dev builds keep the default menu for its reload / DevTools shortcuts (with the bar hidden).
+    expect(keepsApplicationMenu('win32', false)).toBe(true)
+    expect(keepsApplicationMenu('win32', true)).toBe(false)
   })
 
   it('defines sane default sizes for every tool window kind', () => {

@@ -52,6 +52,8 @@ export interface AppWindowChrome {
   trafficLightPosition?: ChromePoint
   vibrancy?: 'sidebar'
   backgroundMaterial?: 'mica'
+  /** Windows/Linux: keep the menu bar out of sight until Alt is pressed. */
+  autoHideMenuBar?: boolean
 }
 
 /** Chrome for regular app windows (dashboard, tool windows): native controls on every platform. */
@@ -64,9 +66,21 @@ export function appWindowChrome(platform: NodeJS.Platform): AppWindowChrome {
     }
   }
   if (platform === 'win32') {
-    return { backgroundMaterial: 'mica' }
+    // No menu bar row. Packaged builds have no menu at all (see `keepsApplicationMenu`); dev builds keep
+    // its shortcuts with the bar hidden until Alt is pressed.
+    return { backgroundMaterial: 'mica', autoHideMenuBar: true }
   }
   return {}
+}
+
+/**
+ * Whether Electron's application menu stays installed.
+ * - macOS: always. It is the system menu bar (there is no in-window menu row), and Cmd+C/V route through it.
+ * - Windows/Linux: dev builds only, where the default menu supplies the reload / DevTools shortcuts. Packaged
+ *   builds remove it: these windows carry native chrome, and text-editing shortcuts are handled by Chromium.
+ */
+export function keepsApplicationMenu(platform: NodeJS.Platform, isPackaged: boolean): boolean {
+  return platform === 'darwin' || !isPackaged
 }
 
 /** Height of the in-content title bar used by macOS app windows (hiddenInset needs a draggable strip). */
