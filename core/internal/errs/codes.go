@@ -34,6 +34,7 @@ const (
 	WarnInputPermissionDenied = "WARN_INPUT_PERMISSION_DENIED"
 	WarnAudioUnavailable      = "WARN_AUDIO_UNAVAILABLE"
 	WarnVideoFallbackH264     = "WARN_VIDEO_FALLBACK_H264"
+	WarnStartAppFailed        = "WARN_START_APP_FAILED"
 )
 
 // AppError represents a structured domain error mapped to HTTP and WS responses.

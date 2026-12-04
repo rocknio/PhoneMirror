@@ -382,16 +382,23 @@ Mirror 窗口内挂载一个视觉透明但保持聚焦的隐藏 `<textarea>`（
 ## 5. Electron 桌面端详细设计
 
 ### 5.1 窗口模型与宽高比锁定 (`main/window-manager.ts`)
+
+窗口装饰决策集中在 `shared/window-chrome.ts`（纯函数，可单测）：**OS 级窗口一律使用平台原生装饰**。
+
 1. **主控台窗口（Dashboard）**：
-   - 默认尺寸 `880 × 620`（最小 `720 × 520`），macOS 采用 `titleBarStyle: 'hiddenInset'` + `vibrancy: 'sidebar'`；Windows 11 采用原生边框 + `backgroundMaterial: 'mica'`（降级为标准圆角背景）。
+   - 默认尺寸 `880 × 620`（最小 `720 × 520`），macOS 采用 `titleBarStyle: 'hiddenInset'` + 原生红绿灯 + `vibrancy: 'sidebar'`；Windows 11 采用系统原生标题栏 + `backgroundMaterial: 'mica'`。
    - 关闭行为：监听 `close` 事件，若 `settings.closeToTray === true` 且非正在应用退出，则 `e.preventDefault(); win.hide()`；否则正常销毁并退出应用。
-2. **独立镜像窗口（MirrorWindow）**：
-   - 每个 `sessionId` 对应唯一 `BrowserWindow`（`frame: false`，顶部内置 28px 极细可拖拽标题栏，无黑边）。
+2. **独立镜像窗口（MirrorWindow，含独立应用窗）**：
+   - 每个 `sessionId` 对应唯一 `BrowserWindow`，顶部内置 28px 极细可拖拽标题栏，无黑边。
+   - 窗口装饰：macOS 使用 `titleBarStyle: 'hiddenInset'` + `trafficLightPosition: { x: 12, y: 8 }`（红 = 关闭并结束会话，黄 = 最小化，标题栏左侧留 80px）；绿钮**刻意保持禁用**——AppKit 的 zoom 把宽高比套用在整窗上、忽略工具栏/标题栏的 extraSize（实测约 3% 变形）并贴左缘，而事后修正窗口框架会丢失 AppKit 缩放态导致无法还原，真正的全屏则必然出现黑边，二者待后续专项设计。Windows 保持 `frame: false`，由渲染层 `WindowsCaptionButtons` 绘制 Win11 规格的「最小化 / 缩放 / 关闭」（46×28，贴右缘），「缩放」= 等比放大到工作区并居中（`computeZoomBounds`），由主进程记录还原 bounds，拖边缩放即退出缩放态。
    - **严格宽高比锁定**：收到首帧 `VIDEO_CONFIG(videoW, videoH)` 时，计算内容区宽高比 `ratio = videoW / videoH`。
-     - 窗口总高度 = 画布高度 + 顶部 28px 标题栏高度（工具栏默认悬浮在画面边缘不占宽，点击“图钉”固定时右侧扩展 44px 并实时重算窗口总宽）。
-     - 通过 `win.on('will-resize', ...)` 拦截缩放，保证画布区域严格等于 `ratio`（零黑边），同时限制最小宽度 260px 且不超过当前所在显示器 `workArea` 的 92%。
+     - 窗口总高度 = 画布高度 + 顶部 28px 标题栏高度（右侧工具栏固定停靠占 44px 宽，参与宽高比计算的 extraSize）。
+     - macOS 走 `setAspectRatio(ratio, { width: 44, height: 28 })`；Windows/Linux 通过 `win.on('will-resize', ...)` 拦截缩放，保证画布区域严格等于 `ratio`（零黑边），同时限制最小宽度 260px 且不超过当前所在显示器 `workArea` 的 92%。
    - **横竖屏平滑自适应**：当视频流宽高比发生翻转（如 `1080×2400` → `2400×1080`），保持窗口中心点与当前显示缩放因子不变，按新宽高比计算目标矩形，限制在当前屏幕 `workArea` 内后调用 `win.setBounds(nextBounds, true)` 平滑过渡。
+   - **独立应用窗的虚拟屏**：`new_display=<W>x<H>/<dpi>` 由 `shared/app-display.ts` 按手机自身屏幕参数生成——分辨率取 `wm size` 并向下对齐到 16（硬件编码器宏块对齐要求），密度取核心探测的 `wm density` 生效值（`Device.densityDpi`，Override 优先）；探测不到密度时按典型手机密度估算，连分辨率都拿不到时才回退到保守的 `720x1280/280`。这样应用以与手机一致的分辨率和密度渲染，不会出现画面模糊、字号偏大。
    - **窗口位置/尺寸与置顶记忆**：按 `deviceKey` 记录最近一次窗口坐标与画布高度（竖屏基准），下次重开自动恢复。
+3. **工具窗口（ToolWindow）**：文件管理 / 应用启动器 / 媒体库各自是独立 OS 窗口（路由 `/tool/<kind>/<serial>`，按 `kind:serial` 单例，重复打开仅聚焦），复用主控台的窗口装饰（`appWindowChrome`）。macOS 下由 `AppTitleBar` 提供可拖拽标题栏并为红绿灯留白，Windows 使用系统标题栏。面板本身不再绘制关闭按钮；应用启动器在成功启动独立应用后自关。所有广播事件（`transfer:progress`、`config:updated`、主题等）同样投递到工具窗口。
+4. **窗口内对话框**（设置 / 无线配对 / 快捷键 / ROM 引导）统一套 `PlatformDialog`：macOS 为 sheet（贴标题栏下方居中滑出、直角顶 / 圆角底、无遮罩、无右上 X，由底部「取消 / 完成 / 关闭」按钮、Esc 或点击父窗口关闭）；Windows/Linux 为 WinUI 风格居中对话框或右侧面板，保留右上 X（`DialogCloseButton`）。
 
 ### 5.2 悬浮 / 可固定工具栏 (`components/FloatingToolbar.tsx`)
 - **默认形态**：停靠镜像窗右侧边缘，鼠标移入右侧 32px 感应区平滑滑出，移出后 600ms 自动收起；顶部带 **图钉按钮**，点击后切换为常驻固定模式（窗口宽度自动增加 44px，不遮挡画面）。

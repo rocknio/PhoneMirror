@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import ReactDOM from 'react-dom/client'
-import type { AppConfig, GeneralConfig } from '../shared/types'
+import type { AppConfig, GeneralConfig, ToolKind } from '../shared/types'
 import { resolveLocale, translate } from './i18n'
 import { Dashboard } from './pages/Dashboard'
 import { MirrorWindow } from './pages/MirrorWindow'
+import { ToolWindow } from './pages/ToolWindow'
 import './theme/styles.css'
 
 const App: React.FC = () => {
@@ -107,7 +108,15 @@ const App: React.FC = () => {
   const mirrorMatch = /^#\/mirror\/(.+)$/.exec(hash)
   if (mirrorMatch) {
     const sessionId = decodeURIComponent(mirrorMatch[1])
-    return <MirrorWindow sessionId={sessionId} locale={locale} config={config} />
+    return <MirrorWindow sessionId={sessionId} locale={locale} platform={platform} config={config} />
+  }
+
+  // Unknown tool kinds fall through to the dashboard like any other unrecognized hash.
+  const toolMatch = /^#\/tool\/(files|apps|media)\/(.+)$/.exec(hash)
+  if (toolMatch) {
+    const kind = toolMatch[1] as ToolKind
+    const serial = decodeURIComponent(toolMatch[2])
+    return <ToolWindow kind={kind} serial={serial} locale={locale} platform={platform} config={config} />
   }
 
   return (

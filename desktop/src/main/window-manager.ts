@@ -1,20 +1,25 @@
 import { BrowserWindow, globalShortcut, screen } from 'electron'
 import path from 'node:path'
 import { formatMirrorTitle } from '../shared/device-display'
+import { appDisplayMetrics } from '../shared/app-display'
 import type {
   Device,
   DevicePreference,
   MirrorBootstrap,
-  SessionSummary
+  SessionSummary,
+  ToolKind
 } from '../shared/types'
+import { appWindowChrome, mirrorWindowChrome, TOOL_WINDOW_SIZES } from '../shared/window-chrome'
 import {
   computeRotatedBounds,
   computeToolbarPinBounds,
   computeWindowSizeForVideo,
+  computeZoomBounds,
   constrainResizeBounds,
   MIRROR_MIN_CANVAS_WIDTH,
   MIRROR_PINNED_TOOLBAR_WIDTH,
   MIRROR_TITLEBAR_HEIGHT,
+  type Rect,
   type ResizeEdge
 } from '../shared/window-geometry'
 import type { ConfigStore } from './config-store'
@@ -33,6 +38,8 @@ interface MirrorEntry {
   ghostMode: boolean
   ghostOpacity: number
   prevAlwaysOnTop: boolean
+  /** Bounds to return to when leaving the app-managed zoom (Windows/Linux); null when not zoomed. */
+  zoomRestoreBounds: Rect | null
   bootstrap: MirrorBootstrap
   persistTimer: NodeJS.Timeout | null
   flushPersist: () => void
@@ -55,6 +62,18 @@ function getPreloadPath(): string {
   return path.join(__dirname, '../preload/index.js')
 }
 
+// Identical hardening for every window: sandboxed renderer that can only reach the main process via preload.
+function secureWebPreferences(): Electron.WebPreferences {
+  return {
+    preload: getPreloadPath(),
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    webSecurity: true,
+    allowRunningInsecureContent: false
+  }
+}
+
 function loadRoute(win: BrowserWindow, hashRoute: string): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) {
@@ -69,6 +88,7 @@ export class WindowManager {
   private readonly callbacks: WindowManagerCallbacks
   private dashboardWin: BrowserWindow | null = null
   private mirrors = new Map<string, MirrorEntry>()
+  private toolWindows = new Map<string, BrowserWindow>() // "kind:serial" -> window
   private manuallyClosedAt = new Map<string, number>() // serial -> epoch ms (5s cooldown)
   private ghostHotkeyRegistered = false
 
@@ -158,9 +178,6 @@ export class WindowManager {
       return this.dashboardWin
     }
 
-    const isMac = process.platform === 'darwin'
-    const isWin = process.platform === 'win32'
-
     const win = new BrowserWindow({
       width: 880,
       height: 620,
@@ -169,22 +186,8 @@ export class WindowManager {
       title: 'PhoneMirror',
       show: false,
       backgroundColor: '#0f172a',
-      ...(isMac
-        ? {
-            titleBarStyle: 'hiddenInset' as const,
-            trafficLightPosition: { x: 14, y: 14 },
-            vibrancy: 'sidebar' as const
-          }
-        : {}),
-      ...(isWin ? { backgroundMaterial: 'mica' as const } : {}),
-      webPreferences: {
-        preload: getPreloadPath(),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        webSecurity: true,
-        allowRunningInsecureContent: false
-      }
+      ...appWindowChrome(process.platform),
+      webPreferences: secureWebPreferences()
     })
 
     win.once('ready-to-show', () => {
@@ -225,8 +228,10 @@ export class WindowManager {
     const pref = this.configStore.getDevicePref(device.deviceKey)
     const general = this.configStore.getGeneral()
     const isAppWindow = Boolean(session.appPackage)
-    const videoW = session.width || (isAppWindow ? 720 : device.width || 1080)
-    const videoH = session.height || (isAppWindow ? 1280 : device.height || 2400)
+    // App windows have no first frame yet: size them after the virtual display they will be given.
+    const appDisplay = appDisplayMetrics(device)
+    const videoW = session.width || (isAppWindow ? appDisplay.width : device.width || 1080)
+    const videoH = session.height || (isAppWindow ? appDisplay.height : device.height || 2400)
 
     // Pick target display BEFORE sizing so secondary/smaller monitors never overflow (R1DM-009).
     const savedX = !isAppWindow ? pref.windowBounds?.x : undefined
@@ -237,9 +242,10 @@ export class WindowManager {
         : screen.getPrimaryDisplay()
     const workArea = targetDisplay.workArea
 
-    const preferredHeight = isAppWindow
-      ? Math.min(700, Math.floor(workArea.height * 0.76))
-      : pref.windowBounds?.height ?? Math.min(780, Math.floor(workArea.height * 0.82))
+    // App windows render at the phone's real density (UI is relatively small), so they no longer get a
+    // more compact default than the main mirror.
+    const defaultHeight = Math.min(780, Math.floor(workArea.height * 0.82))
+    const preferredHeight = isAppWindow ? defaultHeight : pref.windowBounds?.height ?? defaultHeight
     const toolbarDocked = true
     const initialSize = computeWindowSizeForVideo(videoW, videoH, preferredHeight, toolbarDocked, workArea)
 
@@ -259,22 +265,14 @@ export class WindowManager {
       useContentSize: true,
       x,
       y,
-      frame: false,
+      // Platform-native controls: macOS traffic lights, or renderer-drawn Win11 caption buttons on Windows.
+      ...mirrorWindowChrome(process.platform),
       resizable: true,
-      maximizable: false,
-      fullscreenable: false,
       alwaysOnTop: pref.alwaysOnTop,
       title: winTitle,
       backgroundColor: '#000000',
       show: false,
-      webPreferences: {
-        preload: getPreloadPath(),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        webSecurity: true,
-        allowRunningInsecureContent: false
-      }
+      webPreferences: secureWebPreferences()
     })
 
     const bootstrap: MirrorBootstrap = {
@@ -316,6 +314,7 @@ export class WindowManager {
       ghostMode: false,
       ghostOpacity: pref.ghostOpacity ?? 0.65,
       prevAlwaysOnTop: pref.alwaysOnTop,
+      zoomRestoreBounds: null,
       bootstrap,
       persistTimer: null,
       flushPersist: () => {
@@ -351,6 +350,11 @@ export class WindowManager {
     // On Windows/Linux, constrain via will-resize with opposite-edge anchoring and workArea clamping.
     if (process.platform !== 'darwin') {
       win.on('will-resize', (event, newBounds, details) => {
+        if (entry.zoomRestoreBounds) {
+          // Any manual edge drag leaves the zoomed state; the window simply keeps its new user-chosen size.
+          entry.zoomRestoreBounds = null
+          this.notifyMirrorZoom(entry, false)
+        }
         const curr = win.getBounds()
         const wa = screen.getDisplayMatching(curr).workArea
         const edge = details?.edge as ResizeEdge | undefined
@@ -481,7 +485,10 @@ export class WindowManager {
 
     const curr = entry.window.getContentBounds()
     const wa = screen.getDisplayMatching(curr).workArea
-    const nextBounds = computeRotatedBounds(curr, prevW, prevH, nextW, nextH, entry.toolbarPinned, wa)
+    // A zoomed window keeps filling the workArea across the orientation swap instead of shrinking back.
+    const nextBounds = entry.zoomRestoreBounds
+      ? computeZoomBounds(nextW, nextH, entry.toolbarPinned, wa)
+      : computeRotatedBounds(curr, prevW, prevH, nextW, nextH, entry.toolbarPinned, wa)
 
     // On macOS, temporarily clear native aspect ratio lock before programmatic rotation resize so
     // AppKit doesn't fight the orientation swap, then re-apply the new ratio after bounds update.
@@ -584,15 +591,112 @@ export class WindowManager {
     }
   }
 
+  minimizeMirrorWindow(sessionId: string): void {
+    const entry = this.mirrors.get(sessionId)
+    if (entry && !entry.window.isDestroyed()) {
+      entry.window.minimize()
+    }
+  }
+
+  /**
+   * Toggles the aspect-locked "zoomed" state of a mirror window (Windows/Linux caption button): the largest
+   * phone-shaped window that fills the display workArea, centered. A native maximize would stretch the canvas,
+   * so the restore bounds are tracked here. Returns the new zoomed state.
+   */
+  toggleMirrorZoom(sessionId: string): boolean {
+    const entry = this.mirrors.get(sessionId)
+    if (!entry || entry.window.isDestroyed()) return false
+    const win = entry.window
+
+    if (entry.zoomRestoreBounds) {
+      win.setContentBounds(entry.zoomRestoreBounds, true)
+      entry.zoomRestoreBounds = null
+      this.notifyMirrorZoom(entry, false)
+      return false
+    }
+
+    const restore = win.getContentBounds()
+    const wa = screen.getDisplayMatching(restore).workArea
+    win.setContentBounds(
+      computeZoomBounds(entry.videoWidth, entry.videoHeight, entry.toolbarPinned, wa),
+      true
+    )
+    entry.zoomRestoreBounds = restore
+    this.notifyMirrorZoom(entry, true)
+    return true
+  }
+
+  isMirrorZoomed(sessionId: string): boolean {
+    const entry = this.mirrors.get(sessionId)
+    if (!entry || entry.window.isDestroyed()) return false
+    return entry.zoomRestoreBounds !== null
+  }
+
+  private notifyMirrorZoom(entry: MirrorEntry, zoomed: boolean): void {
+    if (!entry.window.isDestroyed()) {
+      entry.window.webContents.send('window:zoom-changed', { zoomed })
+    }
+  }
+
+  /**
+   * Opens (or focuses) the singleton tool window for a device: files / apps / media. Tool windows use the same
+   * native chrome as the dashboard — macOS traffic lights, Windows system title bar + Mica.
+   */
+  openToolWindow(kind: ToolKind, serial: string): BrowserWindow {
+    const key = `${kind}:${serial}`
+    const existing = this.toolWindows.get(key)
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore()
+      existing.show()
+      existing.focus()
+      return existing
+    }
+
+    const size = TOOL_WINDOW_SIZES[kind]
+    const win = new BrowserWindow({
+      width: size.width,
+      height: size.height,
+      minWidth: size.minWidth,
+      minHeight: size.minHeight,
+      title: 'PhoneMirror',
+      show: false,
+      backgroundColor: '#0f172a',
+      ...appWindowChrome(process.platform),
+      webPreferences: secureWebPreferences()
+    })
+
+    win.once('ready-to-show', () => {
+      win.show()
+    })
+    win.on('closed', () => {
+      if (this.toolWindows.get(key) === win) {
+        this.toolWindows.delete(key)
+      }
+    })
+
+    loadRoute(win, `/tool/${kind}/${encodeURIComponent(serial)}`)
+    this.toolWindows.set(key, win)
+    return win
+  }
+
   broadcastToAllWindows(channel: string, payload: unknown): void {
+    const targets: BrowserWindow[] = []
     const dash = this.getDashboardWindow()
     if (dash) {
-      dash.webContents.send(channel, payload)
+      targets.push(dash)
     }
     for (const entry of this.mirrors.values()) {
       if (!entry.window.isDestroyed()) {
-        entry.window.webContents.send(channel, payload)
+        targets.push(entry.window)
       }
+    }
+    for (const tool of this.toolWindows.values()) {
+      if (!tool.isDestroyed()) {
+        targets.push(tool)
+      }
+    }
+    for (const target of targets) {
+      target.webContents.send(channel, payload)
     }
   }
 

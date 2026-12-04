@@ -36,10 +36,15 @@ execFileSync(process.execPath, [path.join(__dirname, 'build-core.mjs'), '--platf
   stdio: 'inherit'
 })
 
-const pnpmBin = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
-const child = spawn(pnpmBin, ['run', 'dev'], {
+const isWin = process.platform === 'win32'
+// Node >= 18.20 blocks spawning .cmd/.bat without a shell (CVE-2024-27980), so Windows goes through
+// cmd.exe with a single command string; with a shell, args would be concatenated unescaped (DEP0190).
+const command = isWin ? 'pnpm.cmd run dev' : 'pnpm'
+const args = isWin ? [] : ['run', 'dev']
+const child = spawn(command, args, {
   cwd: DESKTOP_DIR,
-  stdio: 'inherit'
+  stdio: 'inherit',
+  shell: isWin
 })
 
 child.on('exit', (code) => {

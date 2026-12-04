@@ -15,22 +15,23 @@ import (
 
 // Device describes an ADB-attached Android device with enriched metadata.
 type Device struct {
-	Serial         string `json:"serial"`
-	DeviceKey      string `json:"deviceKey"`
-	State          string `json:"state"`          // "device", "unauthorized", "offline", etc.
-	ConnectionType string `json:"connectionType"` // "usb" or "wifi"
-	Manufacturer   string `json:"manufacturer,omitempty"`
-	Brand          string `json:"brand,omitempty"`
-	MarketName     string `json:"marketName,omitempty"`
-	Vendor         string `json:"vendor,omitempty"` // normalized: xiaomi/oppo/vivo/huawei/generic
-	Model          string `json:"model,omitempty"`
-	Product        string `json:"product,omitempty"`
-	AndroidVersion string `json:"androidVersion,omitempty"`
-	SDKInt         int    `json:"sdkInt,omitempty"`
-	Supported      bool   `json:"supported"`      // SDK >= 29 (Android 10+)
-	AudioSupported bool   `json:"audioSupported"` // SDK >= 30 (Android 11+)
+	Serial          string   `json:"serial"`
+	DeviceKey       string   `json:"deviceKey"`
+	State           string   `json:"state"`          // "device", "unauthorized", "offline", etc.
+	ConnectionType  string   `json:"connectionType"` // "usb" or "wifi"
+	Manufacturer    string   `json:"manufacturer,omitempty"`
+	Brand           string   `json:"brand,omitempty"`
+	MarketName      string   `json:"marketName,omitempty"`
+	Vendor          string   `json:"vendor,omitempty"` // normalized: xiaomi/oppo/vivo/huawei/generic
+	Model           string   `json:"model,omitempty"`
+	Product         string   `json:"product,omitempty"`
+	AndroidVersion  string   `json:"androidVersion,omitempty"`
+	SDKInt          int      `json:"sdkInt,omitempty"`
+	Supported       bool     `json:"supported"`      // SDK >= 29 (Android 10+)
+	AudioSupported  bool     `json:"audioSupported"` // SDK >= 30 (Android 11+)
 	Width           int      `json:"width,omitempty"`
 	Height          int      `json:"height,omitempty"`
+	DensityDpi      int      `json:"densityDpi,omitempty"` // effective density (override > physical), 0 if unknown
 	IPAddress       string   `json:"ipAddress,omitempty"`
 	TransportID     string   `json:"transportId,omitempty"`
 	ConnectionTypes []string `json:"connectionTypes,omitempty"` // e.g. ["usb","wifi"] when same physical device has multiple transports
@@ -59,6 +60,7 @@ type deviceMeta struct {
 	sdkInt         int
 	width          int
 	height         int
+	densityDpi     int
 	ipAddress      string
 }
 
@@ -409,6 +411,9 @@ func applyMeta(d *Device, m deviceMeta) {
 		d.Width = m.width
 		d.Height = m.height
 	}
+	if m.densityDpi > 0 {
+		d.DensityDpi = m.densityDpi
+	}
 	if m.ipAddress != "" {
 		d.IPAddress = m.ipAddress
 	}
@@ -421,6 +426,7 @@ const probeMetaShellCmd = `getprop ro.product.manufacturer; echo "__PM_SEP__"; `
 	`getprop ro.build.version.sdk; echo "__PM_SEP__"; ` +
 	`getprop ro.serialno; echo "__PM_SEP__"; ` +
 	`wm size; echo "__PM_SEP__"; ` +
+	`wm density; echo "__PM_SEP__"; ` +
 	wifiIPShellCmd + `; echo "__PM_SEP__"; ` +
 	`getprop ro.product.marketname; echo "__PM_SEP__"; ` +
 	`getprop ro.product.vendor.marketname; echo "__PM_SEP__"; ` +
@@ -437,10 +443,27 @@ func (t *Tracker) probeDeviceMeta(ctx context.Context, serial string) (deviceMet
 }
 
 var (
-	wmSizeRe   = regexp.MustCompile(`(\d+)x(\d+)`)
-	routeSrcRe = regexp.MustCompile(`\bsrc\s+(\d+\.\d+\.\d+\.\d+)`)
-	inetAddrRe = regexp.MustCompile(`\binet\s+(\d+\.\d+\.\d+\.\d+)/`)
+	wmSizeRe    = regexp.MustCompile(`(\d+)x(\d+)`)
+	wmDensityRe = regexp.MustCompile(`density\D*(\d+)`)
+	routeSrcRe  = regexp.MustCompile(`\bsrc\s+(\d+\.\d+\.\d+\.\d+)`)
+	inetAddrRe  = regexp.MustCompile(`\binet\s+(\d+\.\d+\.\d+\.\d+)/`)
 )
+
+// pickWmLine returns the `wm size` / `wm density` output line holding the effective value: a user
+// "Override" wins over "Physical", mirroring how Android applies display-size/density overrides.
+func pickWmLine(out string) string {
+	physical := ""
+	for _, line := range strings.Split(out, "\n") {
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "override") {
+			return line
+		}
+		if physical == "" && strings.Contains(lower, "physical") {
+			physical = line
+		}
+	}
+	return physical
+}
 
 func parseProbeOutput(serial, raw string) deviceMeta {
 	parts := strings.Split(raw, "__PM_SEP__")
@@ -458,9 +481,10 @@ func parseProbeOutput(serial, raw string) deviceMeta {
 	sdkInt, _ := strconv.Atoi(get(4))
 	roSerial := get(5)
 	wmOut := get(6)
-	ipOut := get(7)
+	densityOut := get(7)
+	ipOut := get(8)
 	marketName := ""
-	for _, idx := range []int{8, 9, 10, 11, 12} {
+	for _, idx := range []int{9, 10, 11, 12, 13} {
 		if v := get(idx); v != "" {
 			marketName = v
 			break
@@ -473,20 +497,15 @@ func parseProbeOutput(serial, raw string) deviceMeta {
 	}
 
 	var w, h int
-	// Prefer "Override size:" if present, otherwise "Physical size:".
-	lines := strings.Split(wmOut, "\n")
-	for _, line := range lines {
-		if m := wmSizeRe.FindStringSubmatch(line); len(m) == 3 {
-			pw, _ := strconv.Atoi(m[1])
-			ph, _ := strconv.Atoi(m[2])
-			if strings.Contains(strings.ToLower(line), "override") {
-				w, h = pw, ph
-				break
-			}
-			if w == 0 {
-				w, h = pw, ph
-			}
-		}
+	if m := wmSizeRe.FindStringSubmatch(pickWmLine(wmOut)); len(m) == 3 {
+		w, _ = strconv.Atoi(m[1])
+		h, _ = strconv.Atoi(m[2])
+	}
+
+	// 0 (unknown) when `wm density` is unsupported or failed; callers must tolerate that.
+	var densityDpi int
+	if m := wmDensityRe.FindStringSubmatch(pickWmLine(densityOut)); len(m) == 2 {
+		densityDpi, _ = strconv.Atoi(m[1])
 	}
 
 	ipAddr := extractPreferredWiFiIP(ipOut)
@@ -507,6 +526,7 @@ func parseProbeOutput(serial, raw string) deviceMeta {
 		sdkInt:         sdkInt,
 		width:          w,
 		height:         h,
+		densityDpi:     densityDpi,
 		ipAddress:      ipAddr,
 	}
 }

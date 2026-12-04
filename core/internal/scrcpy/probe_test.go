@@ -71,10 +71,15 @@ func TestBuildServerCommandWithAudioDupVirtualDisplayAndEncoder(t *testing.T) {
 		"audio_source=playback",
 		"audio_dup=true",
 		"new_display=1080x1920/320",
-		"start_app='+com.tencent.mm'",
 	} {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("expected command to contain %q, got:\n%s", want, cmd)
 		}
+	}
+	// scrcpy v3.x has no start_app server option (unknown options are silently ignored):
+	// the app is launched via the TYPE_START_APP control message instead, so it must NOT
+	// appear on the command line.
+	if strings.Contains(cmd, "start_app") {
+		t.Fatalf("command must not contain the unsupported start_app option, got:\n%s", cmd)
 	}
 }

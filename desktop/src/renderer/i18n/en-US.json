@@ -9,6 +9,10 @@
   "nav.close": "Close Window",
   "nav.dismiss": "Dismiss",
   "nav.retry": "Retry",
+  "nav.done": "Done",
+  "window.minimize": "Minimize",
+  "window.zoom": "Zoom",
+  "window.restore": "Restore",
   "app.initFailed": "Initialization failed, please retry",
   "adb.connected": "ADB Ready",
   "adb.disconnected": "ADB Offline",
@@ -240,7 +244,6 @@
   "media.deleteConfirm": "Confirm Delete?",
   "media.prev": "Previous (←)",
   "media.next": "Next (→)",
-  "media.loadMore": "Load More",
   "media.videoBadge": "Video",
   "media.count": "Items"
 }

@@ -602,3 +602,137 @@ func TestSubscribeConcurrentWithVideoBroadcastStrictOrdering(t *testing.T) {
 	}
 	<-streamDone
 }
+
+func TestEncodeStartApp(t *testing.T) {
+	// scrcpy v3.x wire format for TYPE_START_APP: [type=16][len:1][package UTF-8].
+	msg := EncodeStartApp("+com.tencent.mm")
+	want := append([]byte{ControlMsgStartApp, byte(len("com.tencent.mm"))}, []byte("com.tencent.mm")...)
+	if !bytes.Equal(msg, want) {
+		t.Fatalf("expected %x, got %x", want, msg)
+	}
+
+	// Bare package name (no "+" prefix) must encode identically.
+	if !bytes.Equal(EncodeStartApp("com.tencent.mm"), want) {
+		t.Fatalf("expected '+' prefix to be stripped")
+	}
+
+	// Overlong package names must stay within the 1-byte length field.
+	long := strings.Repeat("a", 300)
+	msg = EncodeStartApp(long)
+	if len(msg) != 2+255 || msg[1] != 255 {
+		t.Fatalf("expected truncation to 255 bytes, got len=%d lenByte=%d", len(msg), msg[1])
+	}
+}
+
+func TestSessionSendsStartAppControlMessageOnEveryLaunch(t *testing.T) {
+	var mu sync.Mutex
+	var controlWritten []byte
+	launchCount := 0
+
+	coord := clipboard.NewCoordinator(nil)
+	dev := adb.Device{
+		Serial:         "XIAOMI_01",
+		DeviceKey:      "XIAOMI_HW_01",
+		State:          "device",
+		Vendor:         "xiaomi",
+		SDKInt:         34,
+		Supported:      true,
+		AudioSupported: true,
+	}
+	cfg := SessionConfig{
+		Serial:         "XIAOMI_01",
+		Preset:         "balanced",
+		VideoCodec:     "h264",
+		AudioEnabled:   false,
+		ClipboardSync:  true,
+		InputMode:      "hybrid",
+		NewDisplaySpec: "720x1280/280",
+		StartApp:       "+com.tencent.mm",
+	}
+
+	sess := NewSession("sess_startapp", dev, cfg, "", "3.3.4", nil, coord, SessionCallbacks{})
+	sess.backoffDelays = []time.Duration{20 * time.Millisecond}
+
+	startAppMsg := EncodeStartApp("+com.tencent.mm")
+	countStartApp := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return bytes.Count(controlWritten, startAppMsg)
+	}
+
+	sess.launcherFn = func(_ context.Context, _ LaunchOptions, _ func(string)) (*RunningServer, error) {
+		mu.Lock()
+		launchCount++
+		curLaunch := launchCount
+		mu.Unlock()
+
+		vClient, vServer := net.Pipe()
+		cClient, cServer := net.Pipe()
+
+		go func() {
+			buf := make([]byte, 512)
+			for {
+				n, err := cServer.Read(buf)
+				if n > 0 {
+					mu.Lock()
+					controlWritten = append(controlWritten, buf[:n]...)
+					mu.Unlock()
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+
+		go func() {
+			var vMeta [12]byte
+			binary.BigEndian.PutUint32(vMeta[0:4], CodecIDH264)
+			binary.BigEndian.PutUint32(vMeta[4:8], 720)
+			binary.BigEndian.PutUint32(vMeta[8:12], 1280)
+			_, _ = vServer.Write(vMeta[:])
+			writeFakeMediaPacket(vServer, 0, true, false, []byte{0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28})
+
+			if curLaunch == 1 {
+				// Drop the first launch so the session reconnects: START_APP must be re-sent on launch 2.
+				time.Sleep(60 * time.Millisecond)
+				_ = vServer.Close()
+				_ = cServer.Close()
+				return
+			}
+			time.Sleep(2 * time.Second)
+		}()
+
+		return &RunningServer{
+			SCID:        "12345678",
+			DeviceName:  "Xiaomi 14",
+			VideoConn:   vClient,
+			ControlConn: cClient,
+		}, nil
+	}
+
+	sub := sess.Subscribe()
+	defer sess.Unsubscribe(sub)
+
+	if err := sess.Start(context.Background()); err != nil {
+		t.Fatalf("session start failed: %v", err)
+	}
+
+	// First launch must send START_APP once streaming starts.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && countStartApp() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if countStartApp() == 0 {
+		t.Fatalf("expected START_APP control message on first launch, got: %x", controlWritten)
+	}
+
+	// Wait for reconnect to launch 2 and re-send START_APP on the new virtual display.
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && countStartApp() < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sess.Close()
+	if countStartApp() < 2 {
+		t.Fatalf("expected START_APP to be re-sent after reconnect, got %d occurrences: %x", countStartApp(), controlWritten)
+	}
+}

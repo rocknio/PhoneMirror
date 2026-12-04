@@ -134,9 +134,9 @@ func BuildServerCommand(opts LaunchOptions, scid string) string {
 	if strings.TrimSpace(opts.NewDisplaySpec) != "" {
 		args = append(args, fmt.Sprintf("new_display=%s", strings.TrimSpace(opts.NewDisplaySpec)))
 	}
-	if strings.TrimSpace(opts.StartApp) != "" {
-		args = append(args, fmt.Sprintf("start_app=%s", adb.POSIXQuote(strings.TrimSpace(opts.StartApp))))
-	}
+	// NOTE: scrcpy v3.x has no start_app server command-line option (unknown options are
+	// silently ignored, leaving the virtual display blank). Apps on app windows are started
+	// via the TYPE_START_APP control message sent by Session once streaming begins.
 	return strings.Join(args, " ")
 }
 

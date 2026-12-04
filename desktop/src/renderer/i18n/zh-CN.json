@@ -9,6 +9,10 @@
   "nav.close": "关闭窗口",
   "nav.dismiss": "关闭提示",
   "nav.retry": "重试",
+  "nav.done": "完成",
+  "window.minimize": "最小化",
+  "window.zoom": "缩放（等比放大）",
+  "window.restore": "还原",
   "app.initFailed": "初始化失败，请重试",
   "adb.connected": "ADB 就绪",
   "adb.disconnected": "ADB 未就绪",
@@ -240,7 +244,6 @@
   "media.deleteConfirm": "确认删除？",
   "media.prev": "上一项 (←)",
   "media.next": "下一项 (→)",
-  "media.loadMore": "加载更多",
   "media.videoBadge": "视频",
   "media.count": "共"
 }

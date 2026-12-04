@@ -16,6 +16,7 @@ import type {
   ScreenshotResult,
   SessionPatch,
   SessionSummary,
+  ToolKind,
   TransferTask,
   UpdateCheckResult
 } from '../shared/types'
@@ -52,6 +53,11 @@ export interface PhoneMirrorAPI {
   reconnectMirror(sessionId: string): Promise<SessionSummary>
   rebuildMirrorSession(sessionId: string): Promise<{ sessionId: string; wsUrl: string }>
   closeMirror(sessionId: string): Promise<void>
+  minimizeMirror(sessionId: string): Promise<void>
+  toggleMirrorZoom(sessionId: string): Promise<{ zoomed: boolean }>
+  isMirrorZoomed(sessionId: string): Promise<{ zoomed: boolean }>
+  openToolWindow(kind: ToolKind, serial: string): Promise<void>
+  closeWindow(): Promise<void>
   notifyVideoResized(sessionId: string, width: number, height: number): Promise<void>
   setToolbarPinned(sessionId: string, pinned: boolean): Promise<void>
   setAlwaysOnTop(sessionId: string, alwaysOnTop: boolean): Promise<void>
@@ -85,6 +91,7 @@ export interface PhoneMirrorAPI {
   onSessionWarning(cb: (evt: ControlEvent) => void): () => void
   onMirrorFocusChanged(cb: (data: { focused: boolean }) => void): () => void
   onMirrorGhostChanged(cb: (data: { enabled: boolean; opacity: number }) => void): () => void
+  onWindowZoomChanged(cb: (data: { zoomed: boolean }) => void): () => void
   onCoreStatus(cb: (data: { ready: boolean; port?: number; attempt?: number; error?: string }) => void): () => void
   onCoreRestarted(cb: (data: { sessionId: string; wsUrl: string }) => void): () => void
   onSystemThemeUpdated(cb: (data: { systemDark: boolean }) => void): () => void
@@ -127,6 +134,11 @@ const api: PhoneMirrorAPI = {
   reconnectMirror: (sessionId) => ipcRenderer.invoke('mirror:reconnect', sessionId),
   rebuildMirrorSession: (sessionId) => ipcRenderer.invoke('mirror:rebuild-session', sessionId),
   closeMirror: (sessionId) => ipcRenderer.invoke('mirror:close', sessionId),
+  minimizeMirror: (sessionId) => ipcRenderer.invoke('mirror:minimize', sessionId),
+  toggleMirrorZoom: (sessionId) => ipcRenderer.invoke('mirror:toggle-zoom', sessionId),
+  isMirrorZoomed: (sessionId) => ipcRenderer.invoke('mirror:is-zoomed', sessionId),
+  openToolWindow: (kind, serial) => ipcRenderer.invoke('tool:open', kind, serial),
+  closeWindow: () => ipcRenderer.invoke('window:close'),
   notifyVideoResized: (sessionId, width, height) =>
     ipcRenderer.invoke('mirror:video-resized', sessionId, width, height),
   setToolbarPinned: (sessionId, pinned) => ipcRenderer.invoke('mirror:set-toolbar-pinned', sessionId, pinned),
@@ -160,6 +172,7 @@ const api: PhoneMirrorAPI = {
   onSessionWarning: (cb) => subscribe('session:warning', cb),
   onMirrorFocusChanged: (cb) => subscribe('mirror:focus-changed', cb),
   onMirrorGhostChanged: (cb) => subscribe('mirror:ghost-changed', cb),
+  onWindowZoomChanged: (cb) => subscribe('window:zoom-changed', cb),
   onCoreStatus: (cb) => subscribe('core:status', cb),
   onCoreRestarted: (cb) => subscribe('mirror:core-restarted', cb),
   onSystemThemeUpdated: (cb) => subscribe('theme:system-updated', cb)

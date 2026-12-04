@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -230,6 +231,22 @@ func EncodeSetClipboard(sequence uint64, paste bool, text string) []byte {
 // EncodeResetVideo encodes ControlMsgResetVideo (1 byte), asking scrcpy-server to reset the encoder and emit a fresh IDR keyframe.
 func EncodeResetVideo() []byte {
 	return []byte{ControlMsgResetVideo}
+}
+
+// EncodeStartApp encodes ControlMsgStartApp (2 + len(package) bytes), asking scrcpy-server to
+// launch the given app on the mirrored (virtual) display. scrcpy v3.x has no start_app server
+// command-line option, so this control message is the only way to start an app. A leading "+"
+// legacy prefix is stripped; names are capped to the 1-byte length field limit (255).
+func EncodeStartApp(packageName string) []byte {
+	name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(packageName), "+"))
+	if len(name) > 255 {
+		name = name[:255]
+	}
+	buf := make([]byte, 2+len(name))
+	buf[0] = ControlMsgStartApp
+	buf[1] = byte(len(name))
+	copy(buf[2:], name)
+	return buf
 }
 
 // EncodeSetDisplayPower encodes ControlMsgSetDisplayPower (2 bytes).
