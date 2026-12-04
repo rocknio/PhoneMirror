@@ -531,6 +531,15 @@ func (s *Session) runActiveServer(srv *RunningServer) {
 	if uhidDesired {
 		_ = s.ensureUHID(true)
 	}
+	// scrcpy v3.x has no start_app server option (it would be silently ignored with a WARN),
+	// so app windows must launch their app via the TYPE_START_APP control message after the
+	// control socket is up. Re-sent on every server (re)launch since new_display recreates the
+	// virtual display each time.
+	if s.cfg.StartApp != "" {
+		if err := s.sendControl(EncodeStartApp(s.cfg.StartApp)); err != nil {
+			s.emitAlert(errs.WarnStartAppFailed, "", "failed to launch app on mirror display: "+err.Error())
+		}
+	}
 
 	if s.device.SDKInt == 29 {
 		s.emitAlert(errs.WarnAudioUnavailable, "", "Audio forwarding requires Android 11+; running video-only on Android 10")
