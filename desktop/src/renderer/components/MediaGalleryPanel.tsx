@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
@@ -106,6 +106,8 @@ const VideoThumbTile: React.FC<{ item: MediaItem; videoBadge: string }> = ({ ite
 
 const ALBUMS = ['all', 'camera', 'screenshots', 'pictures', 'movies', 'download'] as const
 const PAGE_SIZE = 48
+// The next page is revealed while the end of the list is still this far below the visible grid.
+const LOAD_MORE_ROOT_MARGIN = '0px 0px 600px 0px'
 
 // Fills its own tool window (`/tool/media/:serial`); the native window provides the close affordance.
 export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, serial, deviceTitle, onTaskStarted }) => {
@@ -120,6 +122,8 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
+  const scrollerRef = useRef<HTMLDivElement>(null)
+  const sentinelRef = useRef<HTMLDivElement>(null)
   const idPrefix = useId()
   const t = (key: I18nKey) => translate(locale, key)
 
@@ -161,6 +165,31 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
 
   const renderedItems = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
   const activeItem = activeIndex !== null && activeIndex >= 0 && activeIndex < filtered.length ? filtered[activeIndex] : null
+
+  // Infinite scroll: reveal the next page once the sentinel nears the visible bottom of the grid.
+  // IO only reports changes, so the observer is rebuilt whenever the grid changes to get a fresh
+  // reading: after a reveal (`visibleCount`, needed when a viewport is taller than a page and the
+  // sentinel stays in view) and after a reload (`loading`, which remounts the grid while `hasMore`
+  // may stay true).
+  const hasMore = visibleCount < filtered.length
+  useEffect(() => {
+    const sentinel = sentinelRef.current
+    if (!sentinel) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setVisibleCount((n) => n + PAGE_SIZE)
+      },
+      { root: scrollerRef.current, rootMargin: LOAD_MORE_ROOT_MARGIN }
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hasMore, loading, visibleCount])
+
+  // Filters re-list from the top; a stale scroll offset would leave the sentinel in view and load on.
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current
+    if (scroller) scroller.scrollTop = 0
+  }, [kindFilter, albumFilter, searchQuery])
 
   // Escape / ArrowLeft / ArrowRight navigation inside lightbox
   useEffect(() => {
@@ -343,7 +372,7 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
       )}
 
       {/* Main Gallery Grid */}
-      <div className="flex-1 overflow-y-auto p-4">
+      <div ref={scrollerRef} className="flex-1 overflow-y-auto p-4">
         {loading ? (
           <div role="status" className="flex h-60 items-center justify-center gap-2 text-xs text-pm-text-muted">
             <Loader2 className="h-4 w-4 animate-spin text-pm-accent" aria-hidden="true" />
@@ -388,17 +417,8 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
               ))}
             </div>
 
-            {visibleCount < filtered.length && (
-              <div className="mt-4 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
-                  className="pm-focus-ring rounded-lg border border-pm-border px-4 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text"
-                >
-                  {t('media.loadMore')} ({visibleCount} / {filtered.length})
-                </button>
-              </div>
-            )}
+            {/* Infinite-scroll sentinel */}
+            {hasMore && <div ref={sentinelRef} aria-hidden="true" className="mt-4 h-1" />}
           </>
         )}
       </div>
