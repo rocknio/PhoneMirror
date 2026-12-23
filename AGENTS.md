@@ -57,6 +57,7 @@ node scripts/package.mjs --target=mac|win
 - 提交信息走 Conventional Commits（`feat(scope):`、`fix:`、`build:`、`chore(release):` 等，中文正文可用）。
 - 版本号唯一来源是 `desktop/package.json` 的 `version`；发版提交格式 `chore(release): bump version to vX.Y.Z`。
 - 支持平台仅三档：`darwin-arm64`、`darwin-x64`、`win32-x64`；Windows 打包注意 NSIS/Portable 的 artifactName 宏（曾有坑，见 git 历史）。
+- `README_EN.md` 是 `README.md` 的英文对照版（唯一的外语文档）：调整结构、命令或特性描述时两份同步修改。
 
 ## 改动前先读
 
