@@ -10,12 +10,14 @@ import {
   CMD_TOUCH_EVENT,
   CMD_UHID_REPORT
 } from '../shared/protocol'
+import type { MediaItem } from '../shared/types'
 import { getDictionaryKeys, resolveLocale } from './i18n'
 import { MirrorInputController } from './input/controller'
 import { PinchGestureController } from './input/pinch'
 import { computeEffectiveGain } from './media/audio-player'
 import { PCMRingBuffer } from './media/pcm-ring-buffer'
 import { PCM_WORKLET_PROCESSOR_NAME, PCM_WORKLET_SOURCE } from './media/pcm-worklet'
+import { DEFAULT_MEDIA_SORT, MEDIA_SORT_BY_KEY, sortMediaItems, type MediaSortDir, type MediaSortKey } from './utils/media-sort'
 import { formatFriendlyError } from './utils/error-copy'
 
 describe('PCMRingBuffer jitter control & audio gain routing', () => {
@@ -344,5 +346,65 @@ describe('i18n parity, locale resolution & friendly error copy', () => {
 
     const enMsg = formatFriendlyError('INSTALL_FAILED_UPDATE_INCOMPATIBLE', 'en-US')
     expect(enMsg).toContain('signature')
+  })
+})
+
+describe('media gallery ordering', () => {
+  const item = (name: string, mtimeUnix: number, kind: 'image' | 'video' = 'image', size = 1024): MediaItem => ({
+    name,
+    path: `/sdcard/DCIM/Camera/${name}`,
+    album: 'camera',
+    kind,
+    mimeType: kind === 'video' ? 'video/mp4' : 'image/jpeg',
+    size,
+    mtimeUnix,
+    thumbUrl: '',
+    contentUrl: ''
+  })
+  const names = (items: MediaItem[]) => items.map((it) => it.name)
+  const sorted = (items: MediaItem[], key: MediaSortKey, dir: MediaSortDir) =>
+    names(sortMediaItems(items, { key, dir }))
+
+  it('lists the newest first by default and the oldest first on request, without touching the input', () => {
+    const items = [item('b.jpg', 200), item('a.jpg', 300), item('c.jpg', 100)]
+    expect(sorted(items, DEFAULT_MEDIA_SORT.key, DEFAULT_MEDIA_SORT.dir)).toEqual(['a.jpg', 'b.jpg', 'c.jpg'])
+    expect(sorted(items, 'time', 'asc')).toEqual(['c.jpg', 'b.jpg', 'a.jpg'])
+    expect(names(items)).toEqual(['b.jpg', 'a.jpg', 'c.jpg'])
+  })
+
+  it('keeps the incoming order for items that share a capture time', () => {
+    const items = [item('b.jpg', 100), item('a.jpg', 100), item('c.jpg', 100)]
+    expect(sorted(items, 'time', 'desc')).toEqual(['b.jpg', 'a.jpg', 'c.jpg'])
+    expect(sorted(items, 'time', 'asc')).toEqual(['b.jpg', 'a.jpg', 'c.jpg'])
+  })
+
+  it('sorts by size, falling back to newest first for equal sizes', () => {
+    const items = [
+      item('small.jpg', 100, 'image', 10),
+      item('big.jpg', 300, 'image', 90),
+      item('mid.jpg', 200, 'image', 50),
+      item('newer-tie.jpg', 250, 'image', 10)
+    ]
+    expect(sorted(items, 'size', 'desc')).toEqual(['big.jpg', 'mid.jpg', 'newer-tie.jpg', 'small.jpg'])
+    expect(sorted(items, 'size', 'asc')).toEqual(['newer-tie.jpg', 'small.jpg', 'mid.jpg', 'big.jpg'])
+  })
+
+  it('groups by kind with photos first, each group newest first, and flips to videos first', () => {
+    const items = [
+      item('old-photo.jpg', 100),
+      item('new-video.mp4', 300, 'video'),
+      item('new-photo.jpg', 200),
+      item('old-video.mp4', 150, 'video')
+    ]
+    expect(sorted(items, 'type', 'asc')).toEqual(['new-photo.jpg', 'old-photo.jpg', 'new-video.mp4', 'old-video.mp4'])
+    expect(sorted(items, 'type', 'desc')).toEqual(['new-video.mp4', 'old-video.mp4', 'new-photo.jpg', 'old-photo.jpg'])
+  })
+
+  it('gives every column a sensible direction to start with', () => {
+    expect(MEDIA_SORT_BY_KEY).toEqual({
+      time: { key: 'time', dir: 'desc' },
+      size: { key: 'size', dir: 'desc' },
+      type: { key: 'type', dir: 'asc' }
+    })
   })
 })
