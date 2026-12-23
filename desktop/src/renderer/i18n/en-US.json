@@ -245,5 +245,21 @@
   "media.prev": "Previous (←)",
   "media.next": "Next (→)",
   "media.videoBadge": "Video",
-  "media.count": "Items"
+  "media.count": "Items",
+  "media.select": "Select",
+  "media.selectDone": "Done",
+  "media.sort.label": "Sort by",
+  "media.sort.newest": "Newest first",
+  "media.sort.oldest": "Oldest first",
+  "media.sort.largest": "Largest first",
+  "media.sort.smallest": "Smallest first",
+  "media.sort.photosFirst": "Photos first",
+  "media.sort.videosFirst": "Videos first",
+  "media.view.label": "View",
+  "media.view.grid": "Grid view",
+  "media.view.list": "List view",
+  "media.col.name": "Name",
+  "media.col.time": "Date",
+  "media.col.type": "Type",
+  "media.col.size": "Size"
 }

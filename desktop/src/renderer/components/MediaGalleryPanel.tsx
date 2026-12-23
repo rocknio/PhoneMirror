@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
   Download,
-  Film,
   Image as ImageIcon,
   Images,
+  LayoutGrid,
+  List,
+  ListChecks,
   Loader2,
-  Play,
   RefreshCw,
   Search,
   Trash2,
@@ -16,7 +19,10 @@ import {
 import type { MediaItem, TransferTask } from '../../shared/types'
 import type { I18nKey, LocaleCode } from '../i18n'
 import { translate } from '../i18n'
+import { formatDate, formatSize } from '../utils/media-format'
+import { DEFAULT_MEDIA_SORT, MEDIA_SORT_BY_KEY, sortMediaItems, type MediaSort } from '../utils/media-sort'
 import { formatFriendlyError } from '../utils/error-copy'
+import { GalleryTile, MEDIA_ROW_COLUMNS, MediaRow } from './MediaGalleryItems'
 
 interface MediaGalleryPanelProps {
   locale: LocaleCode
@@ -25,89 +31,69 @@ interface MediaGalleryPanelProps {
   onTaskStarted?: (task: TransferTask) => void
 }
 
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
-}
-
-function formatDate(unixSec: number): string {
-  if (!unixSec) return ''
-  const d = new Date(unixSec * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-function formatDuration(ms?: number): string {
-  if (!ms || ms <= 0) return ''
-  const totalSec = Math.max(1, Math.round(ms / 1000))
-  const h = Math.floor(totalSec / 3600)
-  const m = Math.floor((totalSec % 3600) / 60)
-  const s = totalSec % 60
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
-}
-
-/**
- * Video tile preview:
- * 1) Fast path: renders Android's pre-cached MediaStore JPEG thumbnail (`item.thumbUrl`) immediately (<50KB).
- * 2) Fallback: if no MediaStore thumbnail exists (or fails to load) and video size <= 45MB,
- *    renders a muted `<video preload="metadata">` sought to 0.1s so the real first video frame is shown.
- */
-const VideoThumbTile: React.FC<{ item: MediaItem; videoBadge: string }> = ({ item, videoBadge }) => {
-  const [imgFailed, setImgFailed] = useState(false)
-  const hasCachedThumb = Boolean(item.thumbUrl) && !imgFailed
-  const allowVideoPosterFallback = !hasCachedThumb && item.size > 0 && item.size <= 45 * 1024 * 1024
-  const durText = formatDuration(item.durationMs)
-
+/** A list column title: clicking sorts by it, or flips the direction when it already does. */
+const SortHeader: React.FC<{
+  label: string
+  initial: MediaSort
+  sort: MediaSort
+  onSort: (next: MediaSort) => void
+  className?: string
+}> = ({ label, initial, sort, onSort, className }) => {
+  const active = sort.key === initial.key
   return (
-    <div className="relative h-full w-full bg-slate-900">
-      {hasCachedThumb ? (
-        <img
-          src={item.thumbUrl}
-          alt={item.name}
-          loading="lazy"
-          decoding="async"
-          onError={() => setImgFailed(true)}
-          className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.03]"
-        />
-      ) : allowVideoPosterFallback ? (
-        <video
-          src={`${item.contentUrl}#t=0.1`}
-          muted
-          playsInline
-          preload="metadata"
-          className="h-full w-full object-cover"
-        />
-      ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center p-2 text-slate-300">
-          <span className="line-clamp-2 break-all text-center text-[10px] text-slate-400">
-            {item.name}
-          </span>
-        </div>
-      )}
-
-      {/* Subtle centered play overlay */}
-      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/20 transition group-hover:bg-black/35">
-        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white shadow-lg ring-1 ring-white/25 backdrop-blur-sm transition group-hover:scale-110 group-hover:bg-pm-accent">
-          <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-        </div>
-      </div>
-
-      {/* Top-left video + duration badge */}
-      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-black/70 px-1.5 py-0.5 tabular-nums text-[10px] font-medium text-white backdrop-blur-sm">
-        <Film className="h-2.5 w-2.5" aria-hidden="true" />
-        {durText || videoBadge}
-      </span>
-    </div>
+    <button
+      type="button"
+      onClick={() => onSort(active ? { key: initial.key, dir: sort.dir === 'asc' ? 'desc' : 'asc' } : initial)}
+      className={`pm-focus-ring inline-flex shrink-0 items-center gap-1 rounded font-medium hover:text-pm-text ${
+        active ? 'text-pm-text' : 'text-pm-text-secondary'
+      } ${className ?? ''}`}
+    >
+      {label}
+      {active &&
+        (sort.dir === 'desc' ? (
+          <ArrowDown className="h-3 w-3" aria-hidden="true" />
+        ) : (
+          <ArrowUp className="h-3 w-3" aria-hidden="true" />
+        ))}
+    </button>
   )
 }
+
+/** The grid's sort menu. The list offers the same orders on its column titles. */
+const SORT_OPTIONS: ReadonlyArray<{ sort: MediaSort; labelKey: I18nKey }> = [
+  { sort: { key: 'time', dir: 'desc' }, labelKey: 'media.sort.newest' },
+  { sort: { key: 'time', dir: 'asc' }, labelKey: 'media.sort.oldest' },
+  { sort: { key: 'size', dir: 'desc' }, labelKey: 'media.sort.largest' },
+  { sort: { key: 'size', dir: 'asc' }, labelKey: 'media.sort.smallest' },
+  { sort: { key: 'type', dir: 'asc' }, labelKey: 'media.sort.photosFirst' },
+  { sort: { key: 'type', dir: 'desc' }, labelKey: 'media.sort.videosFirst' }
+]
+const sortValue = (sort: MediaSort): string => `${sort.key}:${sort.dir}`
 
 const ALBUMS = ['all', 'camera', 'screenshots', 'pictures', 'movies', 'download'] as const
 const PAGE_SIZE = 48
 // The next page is revealed while the end of the list is still this far below the visible grid.
 const LOAD_MORE_ROOT_MARGIN = '0px 0px 600px 0px'
+
+/**
+ * A pointer drag that picks items while selecting. Pressing on an item and dragging paints every item
+ * crossed with the opposite of that first item's state; pressing on empty space draws a rubber band
+ * that adds whatever it covers to the picks as they were when the drag began.
+ */
+type PickDrag =
+  | { kind: 'paint'; value: boolean; lastPath: string }
+  | { kind: 'marquee'; anchorX: number; anchorY: number; base: Set<string> }
+
+// A rubber band keeps scrolling while the pointer waits this close to the scroller's edge, at this speed.
+const AUTOSCROLL_EDGE_PX = 32
+const AUTOSCROLL_SPEED_PX_PER_S = 720
+// A fast drag is sampled this densely, so that no item between two pointer positions is skipped.
+const PAINT_SAMPLE_PX = 24
+
+const viewButtonClass = (active: boolean): string =>
+  `pm-focus-ring flex items-center rounded-md px-1.5 transition ${
+    active ? 'bg-pm-surface text-pm-text shadow-sm' : 'text-pm-text-secondary hover:text-pm-text'
+  }`
 
 // Fills its own tool window (`/tool/media/:serial`); the native window provides the close affordance.
 export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, serial, deviceTitle, onTaskStarted }) => {
@@ -121,9 +107,22 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [view, setView] = useState<'grid' | 'list'>('grid')
+  const [sort, setSort] = useState<MediaSort>(DEFAULT_MEDIA_SORT)
+  const [selecting, setSelecting] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(
+    null
+  )
 
   const scrollerRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
+  // Live pointer-drag bookkeeping, kept in refs because it changes on every pointer move.
+  const dragRef = useRef<PickDrag | null>(null)
+  const pointerRef = useRef<{ x: number; y: number } | null>(null)
+  const autoScrollRef = useRef<number | null>(null)
+  const autoScrollTimeRef = useRef<number | null>(null)
   const idPrefix = useId()
   const t = (key: I18nKey) => translate(locale, key)
 
@@ -134,6 +133,7 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
     try {
       const list = await window.phoneMirror.listDeviceMedia(serial)
       setItems(list)
+      setSelected(new Set())
       setVisibleCount(PAGE_SIZE)
     } catch (err) {
       setError(formatFriendlyError((err as Error).message, locale))
@@ -149,19 +149,25 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
       setSearchQuery('')
       setActiveIndex(null)
       setConfirmDelete(false)
+      setSelecting(false)
+      setSelected(new Set())
       void loadMedia()
     }
   }, [serial, loadMedia])
 
+  // Filtered, then ordered by the selected sort (a fresh array, so sorting it is safe).
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
-    return items.filter((it) => {
-      if (kindFilter !== 'all' && it.kind !== kindFilter) return false
-      if (albumFilter !== 'all' && it.album !== albumFilter) return false
-      if (q && !it.name.toLowerCase().includes(q)) return false
-      return true
-    })
-  }, [items, kindFilter, albumFilter, searchQuery])
+    return sortMediaItems(
+      items.filter((it) => {
+        if (kindFilter !== 'all' && it.kind !== kindFilter) return false
+        if (albumFilter !== 'all' && it.album !== albumFilter) return false
+        if (q && !it.name.toLowerCase().includes(q)) return false
+        return true
+      }),
+      sort
+    )
+  }, [items, kindFilter, albumFilter, searchQuery, sort])
 
   const renderedItems = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
   const activeItem = activeIndex !== null && activeIndex >= 0 && activeIndex < filtered.length ? filtered[activeIndex] : null
@@ -185,11 +191,12 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
     return () => observer.disconnect()
   }, [hasMore, loading, visibleCount])
 
-  // Filters re-list from the top; a stale scroll offset would leave the sentinel in view and load on.
+  // Filters, sort and view re-list from the top; a stale scroll offset would leave the sentinel in
+  // view and load on.
   useLayoutEffect(() => {
     const scroller = scrollerRef.current
     if (scroller) scroller.scrollTop = 0
-  }, [kindFilter, albumFilter, searchQuery])
+  }, [kindFilter, albumFilter, searchQuery, sort, view])
 
   // Escape / ArrowLeft / ArrowRight navigation inside lightbox
   useEffect(() => {
@@ -214,19 +221,235 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [activeIndex, filtered.length])
 
-  const handleSaveItem = async (item: MediaItem) => {
+  // Picks are kept by path, so they survive re-sorting and re-filtering; the count still includes
+  // whatever the current filter hides.
+  const toggleSelect = useCallback((itemPath: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(itemPath)) next.add(itemPath)
+      return next
+    })
+  }, [])
+
+  const setPathSelected = useCallback((itemPath: string, value: boolean) => {
+    setSelected((prev) => {
+      if (prev.has(itemPath) === value) return prev
+      const next = new Set(prev)
+      if (value) next.add(itemPath)
+      else next.delete(itemPath)
+      return next
+    })
+  }, [])
+
+  // Mouse and pen presses on an item are resolved on pointer-down, so that a drag can pick; the click
+  // that follows must not toggle again. Keyboard and touch taps arrive here alone.
+  const activateItem = useCallback(
+    (index: number, itemPath: string, event: React.MouseEvent<HTMLButtonElement>) => {
+      if (!selecting) {
+        setConfirmDelete(false)
+        setActiveIndex(index)
+        return
+      }
+      const pointerType = (event.nativeEvent as PointerEvent).pointerType
+      if (event.detail !== 0 && pointerType !== 'touch') return
+      toggleSelect(itemPath)
+    },
+    [selecting, toggleSelect]
+  )
+
+  const itemAt = (x: number, y: number): string | null =>
+    document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-media-path]')?.dataset.mediaPath ?? null
+
+  // Moves the rubber band to the pointer and adds whatever it now covers on top of the base picks.
+  const updateMarquee = (clientX: number, clientY: number) => {
+    const drag = dragRef.current
+    const content = contentRef.current
+    if (!drag || drag.kind !== 'marquee' || !content) return
+    const origin = content.getBoundingClientRect()
+    const x = clientX - origin.left
+    const y = clientY - origin.top
+    const box = {
+      left: Math.min(drag.anchorX, x),
+      top: Math.min(drag.anchorY, y),
+      width: Math.abs(x - drag.anchorX),
+      height: Math.abs(y - drag.anchorY)
+    }
+    setMarquee(box)
+    const left = origin.left + box.left
+    const top = origin.top + box.top
+    const right = left + box.width
+    const bottom = top + box.height
+    const covered = new Set<string>()
+    for (const el of content.querySelectorAll<HTMLElement>('[data-media-path]')) {
+      const r = el.getBoundingClientRect()
+      if (r.left < right && r.right > left && r.top < bottom && r.bottom > top) {
+        covered.add(el.dataset.mediaPath ?? '')
+      }
+    }
+    setSelected((prev) => {
+      const next = new Set(drag.base)
+      for (const itemPath of covered) next.add(itemPath)
+      return next.size === prev.size && [...next].every((itemPath) => prev.has(itemPath)) ? prev : next
+    })
+    scheduleAutoScroll()
+  }
+
+  // At most one auto-scroll step is pending at a time, however many callers ask for one.
+  const scheduleAutoScroll = () => {
+    if (autoScrollRef.current === null) autoScrollRef.current = requestAnimationFrame(stepAutoScroll)
+  }
+
+  // While the pointer rests near an edge, the band follows the list as it scrolls. The distance comes
+  // from the elapsed time, so the speed does not depend on the display's refresh rate.
+  const stepAutoScroll = (now: number) => {
+    autoScrollRef.current = null
+    const drag = dragRef.current
+    const scroller = scrollerRef.current
+    const pointer = pointerRef.current
+    if (!drag || drag.kind !== 'marquee' || !scroller || !pointer) return
+    const rect = scroller.getBoundingClientRect()
+    const direction =
+      pointer.y < rect.top + AUTOSCROLL_EDGE_PX ? -1 : pointer.y > rect.bottom - AUTOSCROLL_EDGE_PX ? 1 : 0
+    if (direction === 0) {
+      autoScrollTimeRef.current = null
+      return
+    }
+    // Nothing to add when the pointer first reaches the edge, and no jump after a stalled frame.
+    const elapsed = autoScrollTimeRef.current === null ? 0 : Math.min(now - autoScrollTimeRef.current, 100) / 1000
+    autoScrollTimeRef.current = now
+    scroller.scrollTop += direction * AUTOSCROLL_SPEED_PX_PER_S * elapsed
+    updateMarquee(pointer.x, pointer.y)
+    scheduleAutoScroll()
+  }
+
+  const onContentPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    // Touch keeps scrolling; taps still pick through the click.
+    if (!selecting || event.button !== 0 || event.pointerType === 'touch') return
+    const content = contentRef.current
+    if (!content) return
+    const target = event.target as Element
+    const itemPath = target.closest<HTMLElement>('[data-media-path]')?.dataset.mediaPath
+    // Controls inside the content (the list's column titles) keep their own clicks.
+    if (!itemPath && target.closest('button, input, select, textarea, a')) return
+    // No text selection or image dragging while a drag picks.
+    event.preventDefault()
+    if (itemPath) {
+      dragRef.current = { kind: 'paint', value: !selected.has(itemPath), lastPath: itemPath }
+      setPathSelected(itemPath, !selected.has(itemPath))
+    } else {
+      const origin = content.getBoundingClientRect()
+      dragRef.current = {
+        kind: 'marquee',
+        anchorX: event.clientX - origin.left,
+        anchorY: event.clientY - origin.top,
+        base: new Set(selected)
+      }
+    }
+    pointerRef.current = { x: event.clientX, y: event.clientY }
+    try {
+      content.setPointerCapture(event.pointerId)
+    } catch {
+      // The pointer is already gone, or the event is synthetic; the drag still works inside the content.
+    }
+  }
+
+  const onContentPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    const from = pointerRef.current
+    if (!drag || !from) return
+    pointerRef.current = { x: event.clientX, y: event.clientY }
+    if (drag.kind !== 'paint') {
+      updateMarquee(event.clientX, event.clientY)
+      return
+    }
+    const steps = Math.max(1, Math.ceil(Math.hypot(event.clientX - from.x, event.clientY - from.y) / PAINT_SAMPLE_PX))
+    for (let i = 1; i <= steps; i++) {
+      const itemPath = itemAt(from.x + ((event.clientX - from.x) * i) / steps, from.y + ((event.clientY - from.y) * i) / steps)
+      if (itemPath && itemPath !== drag.lastPath) {
+        drag.lastPath = itemPath
+        setPathSelected(itemPath, drag.value)
+      }
+    }
+  }
+
+  const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return
+    dragRef.current = null
+    pointerRef.current = null
+    if (autoScrollRef.current !== null) {
+      cancelAnimationFrame(autoScrollRef.current)
+      autoScrollRef.current = null
+    }
+    autoScrollTimeRef.current = null
+    setMarquee(null)
+    const content = contentRef.current
+    if (content?.hasPointerCapture(event.pointerId)) content.releasePointerCapture(event.pointerId)
+  }
+
+  useEffect(
+    () => () => {
+      if (autoScrollRef.current !== null) cancelAnimationFrame(autoScrollRef.current)
+    },
+    []
+  )
+
+  const allSelected = filtered.length > 0 && filtered.every((it) => selected.has(it.path))
+
+  // "Select all" / "Clear" act on what the current filter shows; picks hidden by it are kept.
+  const toggleSelectAll = () => {
+    const paths = filtered.map((it) => it.path)
+    setSelected((prev) => {
+      const next = new Set(prev)
+      for (const p of paths) {
+        if (allSelected) next.delete(p)
+        else next.add(p)
+      }
+      return next
+    })
+  }
+
+  const exitSelecting = () => {
+    setSelecting(false)
+    setSelected(new Set())
+    setMarquee(null)
+  }
+
+  // Cmd/Ctrl+A selects everything in the current view while picking, as in the file browser.
+  useEffect(() => {
+    if (!selecting) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA'
+      if (!inInput && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        setSelected((prev) => new Set([...prev, ...filtered.map((it) => it.path)]))
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selecting, filtered])
+
+  // Resolves true once the transfer started; a dismissed folder dialog or an error resolves false.
+  const pullPaths = async (paths: string[]): Promise<boolean> => {
     setBusyAction(true)
     setError(null)
     try {
-      const res = await window.phoneMirror.pullFiles(serial, [item.path])
-      if (!res.canceled) {
-        onTaskStarted?.(res.task)
-      }
+      const res = await window.phoneMirror.pullFiles(serial, paths)
+      if (res.canceled) return false
+      onTaskStarted?.(res.task)
+      return true
     } catch (err) {
       setError(formatFriendlyError((err as Error).message, locale))
+      return false
     } finally {
       setBusyAction(false)
     }
+  }
+
+  const handleSaveItem = (item: MediaItem) => pullPaths([item.path])
+
+  const handlePullSelected = async () => {
+    if (await pullPaths(Array.from(selected))) exitSelecting()
   }
 
   const handleDeleteItem = async (item: MediaItem) => {
@@ -278,6 +501,20 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            aria-pressed={selecting}
+            disabled={loading || filtered.length === 0}
+            onClick={() => (selecting ? exitSelecting() : setSelecting(true))}
+            className={`pm-focus-ring inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
+              selecting
+                ? 'border-pm-accent bg-pm-accent/10 text-pm-accent'
+                : 'border-pm-border text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text'
+            }`}
+          >
+            <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
+            {t('media.select')}
+          </button>
+          <button
+            type="button"
             disabled={loading}
             aria-label={t('nav.refresh')}
             title={t('nav.refresh')}
@@ -289,7 +526,7 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
         </div>
       </div>
 
-      {/* Filter bar: All / Photos / Videos + Albums + Search */}
+      {/* Filter bar: All / Photos / Videos + Albums + View + Sort + Search */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-pm-border px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <div role="tablist" aria-label={t('media.title')} className="inline-flex rounded-lg bg-pm-muted p-0.5 text-xs">
@@ -342,23 +579,66 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
           </div>
         </div>
 
-        <div className="relative w-52">
-          <Search
-            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-pm-text-muted"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value)
-              setVisibleCount(PAGE_SIZE)
-              setActiveIndex(null)
-            }}
-            placeholder={t('media.searchPlaceholder')}
-            aria-label={t('media.searchPlaceholder')}
-            className="pm-focus-ring w-full rounded-lg border border-pm-border bg-pm-bg py-1 pl-8 pr-2.5 text-xs text-pm-text placeholder:text-pm-text-muted/75"
-          />
+        <div className="flex items-center gap-2">
+          <div role="group" aria-label={t('media.view.label')} className="inline-flex h-[26px] items-stretch rounded-lg bg-pm-muted p-0.5">
+            <button
+              type="button"
+              aria-pressed={view === 'grid'}
+              aria-label={t('media.view.grid')}
+              title={t('media.view.grid')}
+              onClick={() => setView('grid')}
+              className={viewButtonClass(view === 'grid')}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === 'list'}
+              aria-label={t('media.view.list')}
+              title={t('media.view.list')}
+              onClick={() => setView('list')}
+              className={viewButtonClass(view === 'list')}
+            >
+              <List className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          {view === 'grid' && (
+            <select
+              value={sortValue(sort)}
+              onChange={(e) => {
+                const option = SORT_OPTIONS.find((o) => sortValue(o.sort) === e.target.value)
+                if (option) setSort(option.sort)
+              }}
+              aria-label={t('media.sort.label')}
+              className="pm-focus-ring cursor-pointer rounded-lg border border-pm-border bg-pm-bg px-2 py-1 text-xs text-pm-text"
+            >
+              {SORT_OPTIONS.map((option) => (
+                <option key={sortValue(option.sort)} value={sortValue(option.sort)}>
+                  {t(option.labelKey)}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="relative w-52">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-pm-text-muted"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value)
+                setVisibleCount(PAGE_SIZE)
+                setActiveIndex(null)
+              }}
+              placeholder={t('media.searchPlaceholder')}
+              aria-label={t('media.searchPlaceholder')}
+              className="pm-focus-ring w-full rounded-lg border border-pm-border bg-pm-bg py-1 pl-8 pr-2.5 text-xs text-pm-text placeholder:text-pm-text-muted/75"
+            />
+          </div>
         </div>
       </div>
 
@@ -371,57 +651,148 @@ export const MediaGalleryPanel: React.FC<MediaGalleryPanelProps> = ({ locale, se
         </div>
       )}
 
-      {/* Main Gallery Grid */}
-      <div ref={scrollerRef} className="flex-1 overflow-y-auto p-4">
-        {loading ? (
-          <div role="status" className="flex h-60 items-center justify-center gap-2 text-xs text-pm-text-muted">
-            <Loader2 className="h-4 w-4 animate-spin text-pm-accent" aria-hidden="true" />
-            <span>{t('media.loading')}</span>
-          </div>
-        ) : filtered.length === 0 ? (
-          <div className="flex h-60 flex-col items-center justify-center gap-2 text-xs text-pm-text-muted">
-            <ImageIcon className="h-8 w-8 opacity-40" aria-hidden="true" />
-            <span>{t('media.empty')}</span>
-          </div>
-        ) : (
-          <>
-            <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5">
-              {renderedItems.map((item, idx) => (
-                <button
-                  key={item.path}
-                  type="button"
-                  onClick={() => {
-                    setConfirmDelete(false)
-                    setActiveIndex(idx)
-                  }}
-                  className="pm-focus-ring group relative aspect-square overflow-hidden rounded-xl border border-pm-border bg-pm-bg text-left transition hover:border-pm-accent"
-                >
-                  {item.kind === 'image' ? (
-                    <img
-                      src={item.thumbUrl}
-                      alt={item.name}
-                      loading="lazy"
-                      decoding="async"
-                      className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.03]"
-                    />
-                  ) : (
-                    <VideoThumbTile item={item} videoBadge={t('media.videoBadge')} />
-                  )}
-
-                  {/* Bottom hover metadata strip */}
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-2 pb-1.5 pt-5 text-[10px] text-white opacity-0 transition-opacity group-hover:opacity-100">
-                    <div className="truncate font-medium">{item.name}</div>
-                    <div className="tabular-nums text-white/75">{formatSize(item.size)}</div>
-                  </div>
-                </button>
-              ))}
+      {/* Items. Pointer drags and the rubber band are measured against the padded inner wrapper. */}
+      <div ref={scrollerRef} className="flex-1 overflow-y-auto">
+        <div
+          ref={contentRef}
+          className={`relative px-4 pb-4 pt-4${selecting ? ' select-none' : ''}`}
+          onPointerDown={onContentPointerDown}
+          onPointerMove={onContentPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onDragStart={selecting ? (event) => event.preventDefault() : undefined}
+        >
+          {loading ? (
+            <div role="status" className="flex h-60 items-center justify-center gap-2 text-xs text-pm-text-muted">
+              <Loader2 className="h-4 w-4 animate-spin text-pm-accent" aria-hidden="true" />
+              <span>{t('media.loading')}</span>
             </div>
+          ) : filtered.length === 0 ? (
+            <div className="flex h-60 flex-col items-center justify-center gap-2 text-xs text-pm-text-muted">
+              <ImageIcon className="h-8 w-8 opacity-40" aria-hidden="true" />
+              <span>{t('media.empty')}</span>
+            </div>
+          ) : (
+            <>
+              {view === 'grid' ? (
+                <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5">
+                  {renderedItems.map((item, idx) => (
+                    <GalleryTile
+                      key={item.path}
+                      item={item}
+                      index={idx}
+                      selecting={selecting}
+                      checked={selecting && selected.has(item.path)}
+                      onActivate={activateItem}
+                      videoBadge={t('media.videoBadge')}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <>
+                  {/* Column titles stay in view while the rows scroll. */}
+                  <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-pm-border bg-pm-surface px-2 pb-2 text-[11px]">
+                    <span className="w-10 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate font-medium text-pm-text-secondary">
+                      {t('media.col.name')}
+                    </span>
+                    <SortHeader
+                      className={MEDIA_ROW_COLUMNS.time}
+                      label={t('media.col.time')}
+                      initial={MEDIA_SORT_BY_KEY.time}
+                      sort={sort}
+                      onSort={setSort}
+                    />
+                    <SortHeader
+                      className={MEDIA_ROW_COLUMNS.type}
+                      label={t('media.col.type')}
+                      initial={MEDIA_SORT_BY_KEY.type}
+                      sort={sort}
+                      onSort={setSort}
+                    />
+                    <SortHeader
+                      className={MEDIA_ROW_COLUMNS.size}
+                      label={t('media.col.size')}
+                      initial={MEDIA_SORT_BY_KEY.size}
+                      sort={sort}
+                      onSort={setSort}
+                    />
+                  </div>
+                  <div>
+                    {renderedItems.map((item, idx) => (
+                      <MediaRow
+                        key={item.path}
+                        item={item}
+                        index={idx}
+                        selecting={selecting}
+                        checked={selecting && selected.has(item.path)}
+                        onActivate={activateItem}
+                        imageLabel={t('media.tab.image')}
+                        videoLabel={t('media.tab.video')}
+                      />
+                    ))}
+                  </div>
+                </>
+              )}
 
-            {/* Infinite-scroll sentinel */}
-            {hasMore && <div ref={sentinelRef} aria-hidden="true" className="mt-4 h-1" />}
-          </>
-        )}
+              {/* Infinite-scroll sentinel */}
+              {hasMore && <div ref={sentinelRef} aria-hidden="true" className="mt-4 h-1" />}
+            </>
+          )}
+
+          {/* Rubber band for marquee picking */}
+          {marquee && (
+            <div
+              data-marquee
+              aria-hidden="true"
+              className="pointer-events-none absolute z-20 rounded-sm border border-pm-accent bg-pm-accent/20"
+              style={marquee}
+            />
+          )}
+        </div>
       </div>
+
+      {/* Selection action bar */}
+      {selecting && (
+        <div className="flex items-center justify-between gap-2 border-t border-pm-border px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={filtered.length === 0}
+              onClick={toggleSelectAll}
+              className="pm-focus-ring rounded-lg border border-pm-border px-2.5 py-1 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted disabled:opacity-40"
+            >
+              {allSelected ? t('files.clearSelection') : t('files.selectAll')}
+            </button>
+            {selected.size > 0 && (
+              <span className="tabular-nums text-xs text-pm-text-muted">
+                {t('files.selectedCount')}: {selected.size}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={exitSelecting}
+              className="pm-focus-ring rounded-lg border border-pm-border px-3 py-1.5 text-xs font-medium text-pm-text-secondary hover:bg-pm-muted hover:text-pm-text disabled:opacity-45"
+            >
+              {t('media.selectDone')}
+            </button>
+            <button
+              type="button"
+              disabled={selected.size === 0 || busyAction}
+              onClick={() => void handlePullSelected()}
+              className="pm-focus-ring inline-flex items-center gap-1.5 rounded-lg bg-pm-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-pm-accent-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('files.downloadSelected')}
+              {selected.size > 0 ? <span className="tabular-nums">({selected.size})</span> : null}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Full-bleed Lightbox overlay for high-res photo preview & native HTML5 video playback */}
       {activeItem && activeIndex !== null && (
