@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	CoreVersion     = "0.3.0"
+	CoreVersion     = "1.0.0"
 	ProtocolVersion = 1
 )
 
