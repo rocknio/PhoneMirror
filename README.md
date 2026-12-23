@@ -1,3 +1,5 @@
+[English](README_EN.md) | **简体中文**
+
 # PhoneMirror
 
 **PhoneMirror** 是一款面向 **macOS（Intel / Apple Silicon）** 与 **Windows 11** 的跨平台桌面应用，通过 USB 或局域网无线 ADB 将一台或多台免 Root Android 10+ 手机以超低延迟、无黑边的方式镜像到独立桌面窗口中，并提供接近原生桌面应用的无缝操控体验。
